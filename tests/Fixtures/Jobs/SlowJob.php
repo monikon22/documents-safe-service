@@ -15,7 +15,17 @@ class SlowJob implements ShouldQueue
 
     public int $tries = 1;
 
-    public function __construct(public readonly string $directory, public readonly int $seconds) {}
+    public ?int $timeout = null;
+
+    public bool $failOnTimeout = false;
+
+    public function __construct(public readonly string $directory, public readonly int $seconds, ?int $timeout = null)
+    {
+        if ($timeout !== null) {
+            $this->timeout = $timeout;
+            $this->failOnTimeout = true;
+        }
+    }
 
     public function handle(): void
     {

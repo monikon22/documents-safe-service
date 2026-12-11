@@ -44,7 +44,7 @@ The broker is a single node, so replication (the point of quorum queues) gives n
 
 - **Outbox to broker: at least once.** `published_at` is written after the confirm. If the relay dies (or the commit fails) between the confirm and the commit, the row is published again; the consumer dedupes by `event_id`.
 - **Broker to mail: at least once.** The message is acknowledged after the job returns. The mail is handed to SMTP before the dedupe row is inserted, so a crash or kill between the two, or two consumers handling the same duplicate at the same moment, can send the email twice. A redelivery of an already recorded event is skipped and acknowledged.
-- A job killed by the worker timeout is redelivered without its attempts header increasing (the library only counts attempts it republishes), so a job that always times out is retried without bound. Job timeout 45 s and SMTP timeout 20 s keep real jobs far from that; both stay below the 60 s window after which the broker drops a connection that missed two heartbeats (nothing answers heartbeats while a job runs).
+- A job that exceeds its timeout (45 s) fails at once (`$failOnTimeout`), is dead-lettered without retries, and the worker process is killed by Laravel's timeout handler (the container restarts it). Without the flag a timeout would redeliver the message with an unchanged attempts header, i.e. without bound. 45 s is above the SMTP timeout (20 s) and below the 60 s after which the broker drops a connection that missed two heartbeats (nothing answers heartbeats while a job runs). Covered by `ConsumerProcessTest` (2 s timeout on a 30 s fixture job).
 - A failed publish inside a consumer callback (the retry `release()` while the broker misbehaves) drops the channel; the consumer loop ends and the container restarts the worker. The unacknowledged message returns to the queue.
 - `rabbitmq:consume` exits with status 0 whatever the worker status was (the library's `handle()` is `void`); the container relies on the restart policy.
 - Unroutable messages cannot happen in normal operation (the topology exists before every publish), but are detected (`mandatory` + return) and reported as a failed relay attempt.
@@ -68,8 +68,8 @@ Commands run from WSL Debian in the worktree with `STAGING_PROJECT=documents-saf
 | 1 | `make lint` | PASS, 109 files |
 | 2 | `make analyse` | `[OK] No errors` |
 | 3 | `make test-unit` | 88 passed (178 assertions), 0.8 s |
-| 4 | `make test-integration` | 124 passed (672 assertions), 29 s (includes the real broker, real `rabbitmq:consume` child processes, SIGTERM and SIGKILL cases) |
-| 5 | `make ci` (after `git merge main`) | exit 0, 1 m 04 s with the image already built |
+| 4 | `make test-integration` | 125 passed (699 assertions), 28 s (includes the real broker and real `rabbitmq:consume` child processes: SIGTERM, SIGKILL and job-timeout cases) |
+| 5 | `make ci` (after `git merge main`) | exit 0, 1 m 01 s with the image already built |
 
 The first `make test-integration` run found two real problems that unit tests could not: `rabbitmq:consume` crashing on the first message (library incompatible with Laravel 13.46, see below) and `#[After]` test-queue cleanup running after the application was gone. Test queues left in the broker after the final run: none (`rabbitmqctl list_queues` shows only `notifications` and `notifications.failed`).
 
@@ -93,12 +93,16 @@ The first `make test-integration` run found two real problems that unit tests co
 | `d54667e` | fix(queue): run the rabbitmq consumer on the current worker api |
 | `774ab4a` | test(messaging): cover confirms, topology, relay, job, mail and consumer |
 | `6fd7569` | test(messaging): delete test queues before the application is torn down |
-| next commit | docs(stage-04): add stage decisions draft (this file) |
+| `79598b3` | docs(stage-04): add stage decisions draft |
+| next commit | fix(notifications): dead-letter jobs that exceed their timeout, test it (this edit) |
 
 `main` was merged into the branch twice (Stage 03b test-image and Makefile changes); no conflicts.
 
 ## Known limitations
 
+- The suites ran serially. Paratest is not on `main` yet, so `php artisan test --parallel` is unverified; the tests were written for it (unique queue names with the parallel token, per-test temp directories, no shared keys) but not run that way.
+- Files outside the Stage 04 list were touched where the work required it: `config/mail.php` (smtp timeout), `app/Providers/AppServiceProvider.php` (consumer binding). Two optional environment variables are new and not in plan 3.8: `RABBITMQ_CONNECTION_TIMEOUT` (default 3) and `MAIL_TIMEOUT` (default 20).
+- The first four commits fail phpstan on their own (untyped `publishBasic()` parameters, a dead catch); the fixes landed in later commits of the same branch.
 - The library's consumer is replaced by a local copy of its loop (see above); a library update that fixes the incompatibility makes `RabbitMQConsumer` redundant.
 - A stale `notifications` queue without dead-letter arguments (Stage 02) must be deleted once by hand.
 - `failed_jobs` rows are written by `rabbitmq:consume` (the work command's listener), not by `Worker::runNextJob`; the in-process integration tests therefore assert the dead-letter queue, and the staging check below asserts `failed_jobs`.

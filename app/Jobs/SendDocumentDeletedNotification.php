@@ -23,9 +23,11 @@ use Throwable;
  * Duplicates are therefore possible, but only after such a failure; a plain
  * redelivery of an already recorded event is skipped.
  *
- * A job killed by the worker timeout is redelivered without its attempt
- * counter increasing, so such a job is retried without a bound until it
- * finishes in time; keep $timeout below the SMTP timeout of the mailer.
+ * A job that exceeds $timeout (SIGALRM in the worker) fails at once because of
+ * $failOnTimeout: the message is dead-lettered and the worker process exits
+ * (the container restarts it). $timeout (45 s) is above the SMTP timeout
+ * (20 s) and below the 60 s after which the broker drops a connection that
+ * missed two heartbeats.
  *
  * Retries: 5 attempts, delayed by the library's TTL delay queues (10, 30, 60,
  * 120 seconds). After the last attempt the message goes to the dead-letter

@@ -105,4 +105,22 @@ class ConsumerProcessTest extends TestCase
         // Unacknowledged: the broker puts the message back when the connection drops.
         $this->waitFor(fn () => $this->broker()->size($name) === 1, 'the message to be redelivered', 15);
     }
+
+    public function test_a_job_that_exceeds_its_timeout_is_dead_lettered_not_retried_forever(): void
+    {
+        $name = $this->declaredQueue();
+        // failOnTimeout: the first timeout fails the job for good (retrying would only time out again).
+        $this->broker()->push(new SlowJob($this->directory, 30, timeout: 2), '', $name);
+
+        $consumer = $this->startConsumer($name);
+
+        try {
+            $this->waitFor(fn () => $this->broker()->size($name.'.failed') === 1, 'the timed out job in the dead-letter queue', 20);
+        } finally {
+            $consumer->stop(0, SIGKILL);
+        }
+
+        $this->assertFileDoesNotExist($this->directory.'/finished');
+        $this->assertSame(0, $this->broker()->size($name));
+    }
 }

@@ -15,6 +15,12 @@ PROD_PROJECT     ?= documents-safe
 ifneq ($(origin IMAGE_TAG),undefined)
 export IMAGE_TAG
 endif
+# Image name of the test runner (dev target); the default lives in
+# docker-compose.test.yml. A parallel checkout sets its own, e.g.
+# `make ci TEST_IMAGE=documents-safe-dev:my-branch`.
+ifneq ($(origin TEST_IMAGE),undefined)
+export TEST_IMAGE
+endif
 export STAGING_ENV_FILE PROD_ENV_FILE STAGING_PROJECT PROD_PROJECT
 
 STAGING = bash scripts/compose.sh staging

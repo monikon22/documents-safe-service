@@ -1,0 +1,54 @@
+# Environment / secrets
+.env
+.env.backup
+.env.production
+.env.*.local
+!.env.example
+!.env.staging
+auth.json
+*.pem
+*.key
+
+# Dependencies
+/vendor/
+/node_modules/
+
+# Build output
+/public/build/
+/public/hot
+/public/storage
+/bootstrap/cache/*.php
+
+# Laravel runtime
+/storage/*.key
+/storage/pail
+/storage/app/private/*
+/storage/framework/cache/data/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/framework/testing/*
+/storage/logs/*
+!/storage/**/.gitignore
+
+# Tests / tooling output
+/.phpunit.cache
+/.phpunit.result.cache
+/coverage/
+/playwright-report/
+/test-results/
+/blob-report/
+/playwright/.cache/
+/build/
+
+# Deployment state
+/.deploy/
+
+# IDE / OS
+/.idea/
+/.vscode/
+/.fleet/
+/.zed/
+/.serena/
+.DS_Store
+Thumbs.db
+*.swp

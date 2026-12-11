@@ -34,7 +34,7 @@ Child protection: for every kept tagged version the script fetches the manifest 
   - `snok/container-retention-policy` v3.1.0: protects multi-arch children, has `cut-off`, `keep-n-most-recent`, `dry-run`. Gaps: no "always keep semver/latest, count only the rest" rule (only the `skip-shas`/tag filters), `keep-n-most-recent` never touches untagged versions, attestation handling is not documented, and with `GITHUB_TOKEN` the `*`/`!` wildcards are unavailable.
   - `actions/delete-package-versions@v5`: only `min-versions-to-keep`, `ignore-versions` (regex on version name), `delete-only-untagged-versions`; no manifest/attestation awareness.
   - Neither satisfies all rules together, so a small dependency-free script with a pure, unit-tested planner is used.
-- **Regular versions beyond N need to be old as well.** MAIN_PROMPT says "at least 10 most recent"; adding the 30-day condition keeps a rollback window for busy branches. Set `untagged_max_age_days=0` to make N the only limit.
+- **Regular versions beyond N need to be old as well.** MAIN_PROMPT says "at least 10 most recent"; adding the 30-day condition keeps a rollback window for busy branches.  The same knob also governs untagged and temporary versions, so do not set it to 0: that would delete unreferenced untagged versions immediately, including children of an index being pushed at that moment.
 - **Referrer-style tags** (`sha256-<digest>.sig`, cosign) are not special-cased: the project only produces buildx attestations, which live inside the index.
 - **Owner type.** `GET /users/{owner}` returns `User` or `Organization`; the script picks `/users/...` or `/orgs/...` package endpoints. `OWNER_TYPE` can override it.
 - **Registry auth.** Token endpoint `https://ghcr.io/token` with basic auth (`GITHUB_ACTOR:GITHUB_TOKEN`); falls back to a bearer of the base64-encoded token.
@@ -60,14 +60,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$W:/repo" -w /repo rhysd/actionlint:1.7.1
 # no findings, exit 0 (shellcheck included)
 ```
 
-`rhysd/actionlint:1.7.12` was the newest numbered tag on Docker Hub on 2026-12-11. The CLI entry point was also smoke-tested without a token (`::error::GITHUB_TOKEN is required`, exit 1).
+`rhysd/actionlint:1.7.12` was the newest numbered tag on Docker Hub on 2026-12-11. `actionlint -verbose` confirmed that `.github/workflows/ghcr-retention.yml` was linted. `setup-node` has `package-manager-cache: false` (the sparse checkout still brings the root `package.json`). The CLI entry point was also smoke-tested without a token (`::error::GITHUB_TOKEN is required`, exit 1).
 
 ## Commits
 
-- `ci(retention): add ghcr retention planner`
-- `test(ci): cover ghcr retention policy`
-- `ci(retention): add scheduled ghcr retention workflow`
-- `docs(stage-08a): add decisions draft`
+- `d283b86` ci(retention): add ghcr retention planner
+- `40ab2a2` test(ci): cover ghcr retention policy
+- `600aa90` ci(retention): add scheduled ghcr retention workflow
+- `d662da8` docs(stage-08a): add decisions draft
+- `docs(stage-08a): record the commit hashes` (setup-node cache opt-out, doc fixes)
 
 ## Known limitations
 
@@ -75,6 +76,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$W:/repo" -w /repo rhysd/actionlint:1.7.1
 - The GHCR token handshake (basic auth vs base64 bearer) is the least certain part; if it fails the run aborts before deleting anything.
 - Deleting with `GITHUB_TOKEN` requires the package to grant the repository the Admin role. Packages published by this repository's workflow get it by default; a package created elsewhere must be linked manually (package settings, "Manage Actions access").
 - A package that is private to a user account and not linked to the repository cannot be managed by `GITHUB_TOKEN`; use a PAT with `delete:packages` in that case (not implemented).
+- Stage 08 must keep buildx attestations inside the image index; referrer-style tags (`sha256-<digest>`, cosign) would count as regular tagged versions.
 - Regular versions older than 30 days and beyond N are deleted without checking CI status.
 
 ### First run once a remote exists

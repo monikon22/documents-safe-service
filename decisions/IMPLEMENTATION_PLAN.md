@@ -17,9 +17,9 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | done (merged) | [STAGE_06A](STAGE_06A_DECISIONS.md) |
 | 07 | Production deployment: Traefik, rollout, rollback, smoke test | 03, 05 (phase 2 after 03b) | done (merged) | [STAGE_07](STAGE_07_DECISIONS.md) |
 | 09 | Documentation (README.md / README.ru.md) — draft | 03, 05 | done (merged) | [STAGE_09](STAGE_09_DECISIONS.md) |
-| 06s | E2E scaffold: Playwright config, runner image, support helpers, make targets, CI job (passes with no specs) | 04, 05, 06a | in progress | — |
+| 06s | E2E scaffold: Playwright config, runner image, support helpers, make targets, CI job (passes with no specs) | 04, 05, 06a | done | [STAGE_06S](STAGE_06S_DECISIONS.md) |
 | 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
-| 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | in progress | — |
+| 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | done (first GitHub run pending) | [STAGE_08](STAGE_08_DECISIONS.md) |
 | 09f | Documentation final sync (first release, without E2E specs) | 08 | pending | — |
 | 06 | Playwright E2E specs (owner: last stage, after the first release) | 06s, 09f | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |

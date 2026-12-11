@@ -140,3 +140,11 @@ A push to `main` runs the push path (affected E2E, publish). The first publish c
 - The 1 day artifact holds a 258 MB tarball for every run, including pull requests.
 - A rerun of only `publish` after a partial push skips existing `sha-` tags and re-pushes the others from the same artifact (artifacts expire after one day).
 - The `workflow_dispatch` `affected` scope compares with `origin/main`; on `main` itself the diff is empty and the selector runs the full suite.
+
+## Orchestrator review
+
+Reviewed `.github/workflows/ci.yml`: workflow-level `permissions: contents: read`; `publish` is the only job with `packages: write`, runs only on `push` to `main`/`v*` tags after `quality`, `unit`, `integration`, `assets`, `build` and `staging-e2e`, so pull requests (including forks) never reach a write token; per-job cancellation for superseded push/PR runs, never for `publish` (own per-ref group, `cancel-in-progress: false`); the app image is built once, saved as a tarball, loaded by `staging-e2e` (`make staging-verify` checks the running image id) and pushed unchanged by `publish`; the second build in `staging-e2e` is only the Playwright runner image (scope `e2e`). Actions are pinned by commit SHA.
+
+Re-executed by the orchestrator on `main`: `rhysd/actionlint:1.7.12` → exit 0; `node --test scripts/tests/` (with `TRACKED_FILES`) → 83/83; `make ci` → exit 0 in 192 s (Pint 109 files, PHPStan no errors, Unit 88 passed, Feature+Integration OK 130 tests / 719 assertions, E2E affected step with 0 specs).
+
+Process note: a push to `origin/main` at 18:55:05 (commit `be7d02a`) was not made by the orchestrator; the Stage 08 agent states it ran no remote-writing command. The source remains unidentified; no harm (the pushed commit was the orchestrator's own docs commit).

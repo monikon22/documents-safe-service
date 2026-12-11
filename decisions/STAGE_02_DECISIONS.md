@@ -197,7 +197,7 @@ The whole sequence (`down -v`, `make staging`, HTTP checks, graceful stop, `make
 ## Known limitations
 
 - Production targets (`make production*`), Traefik overlays, `docker rollout`, drain hook and smoke test are Stage 07. The healthcheck already honours `/tmp/drain`; `stop_grace_period` and Caddy `grace_period` are set, but not yet exercised through a rollout. A `production` Compose project was only validated (`config -q`), never started.
-- The whole env file goes into every application container, so `MYSQL_ROOT_PASSWORD` is visible in `app`, `scheduler`, `queue-worker`. With an external database it is unused and can stay empty.
+- The whole env file goes into every application container (Compose `env_file`). Secrets in it are therefore visible to all PHP containers; the MySQL root password was removed from the env files entirely by review fix `63baa4c` (`MYSQL_RANDOM_ROOT_PASSWORD`).
 - Env files must not contain `$` and `${...}` (Compose interpolates them); passwords with `$` need `$$`.
 - `.env.staging` grants `documents_test` to the account named `documents` in `01-test-database.sql`; `run-tests.sh` repeats the grant for the configured `DB_USERNAME`.
 - `docker compose exec app php ...` bypasses the entrypoint: php.ini falls back to the 11 MiB / 12 MiB defaults (equal to the default `UPLOAD_MAX_BYTES`), and `php -i` for other limits has to be run through `/usr/local/bin/docker-entrypoint`.
@@ -206,3 +206,30 @@ The whole sequence (`down -v`, `make staging`, HTTP checks, graceful stop, `make
 - The health tests write three JSON error lines to stderr (logging of the simulated failures); they pass and do not affect the exit code.
 - `make` runs in WSL or Linux. Stage 08 CI uses ubuntu runners (GNU make, bash, `docker compose` v2); the scripts use only bash and coreutils. Not yet run on a GitHub runner.
 - E2E (`e2e` service, `test-e2e*` targets) belongs to Stage 06.
+
+## Orchestrator review
+
+Reviewed `a3c9c9c..b1a3f66`: `Dockerfile`, `docker-compose*.yml`, `docker/app/{Caddyfile,docker-entrypoint,php.ini}`, `Makefile`, `scripts/*.sh`, health endpoint.
+
+Validation re-executed by the orchestrator (WSL Debian GNU Make 4.3 → Docker Desktop):
+
+| Check | Result |
+|---|---|
+| `make ci` (pint, phpstan, unit, integration on MySQL `documents_test`) | PASS — 35 files style-clean, PHPStan no errors, Unit 1 passed, Feature+Integration 12 passed |
+| `make staging-destroy && make staging` | exit 0; one image build (`documents-safe-app:staging Built`); `init` Exited (0); app, mysql, redis, rabbitmq, mailpit healthy |
+| `GET /up`, `GET /health` | 200, `{"status":"ok","checks":{"database":"ok","redis":"ok","storage":"ok"}}` |
+| `GET /` | 200, `Cache-Control: no-cache, private`, `Server: FrankenPHP Caddy`, `X-Content-Type-Options: nosniff` |
+| `GET /build/assets/app-DgNAE5od.js` (gzip) | 200, `Cache-Control: public, max-age=31536000, immutable`, `Content-Encoding: gzip` |
+| `/.env`, `/composer.json`, `/frankenphp-worker.php`, `/..%2f.env`, missing asset | 404 (missing asset not cached as immutable) |
+| `/storage/x` | 403 from the skeleton `local` disk serve route → Stage 03 sets `serve => false` |
+| 14 MB multipart body | 413 from Caddy; PHP limits 11534336 / 12582912 (derived from `UPLOAD_MAX_BYTES`) |
+| processes | uid 1000: `php artisan octane:frankenphp`, `frankenphp run -c /etc/frankenphp/Caddyfile` |
+| file in `documents-storage` after `--force-recreate app` | preserved |
+
+Findings and corrections:
+1. **Security — MySQL root password leaked into application containers** via the shared env file. Fixed in `63baa4c` (`fix(compose): stop passing the MySQL root password to application containers`): `MYSQL_RANDOM_ROOT_PASSWORD=yes`, variable removed from env templates and scripts. Re-verified: compose config valid (default, `internal-dbs`, staging+test), `make test-integration` 12 passed, `printenv | grep -c MYSQL_ROOT` in `app` = 0.
+2. Commit `177625b` message mentions `frankenphp run`, superseded by `6eab13a` (history not rewritten; documented above).
+3. Health-check failure tests print JSON error logs to the test output — cosmetic, accepted.
+4. Carried forward to Stage 03: `serve => false` on the `local` disk; drop unused skeleton migrations (`users`, `cache`, `jobs`/`job_batches`; keep `failed_jobs`).
+
+Stage 02 accepted.

@@ -13,6 +13,9 @@ name: CI
 # Triggers
 #   push      main and v* tags only (a branch with a pull request is covered by the
 #             pull_request run; branches without one get no run until they open one)
+#   push and pull_request skip a change that touches only documentation (paths-ignore
+#   below; GitHub does not evaluate path filters for tag pushes, so tags always run).
+#   A commit message with [skip ci] skips them as well (GitHub feature, no setting here).
 #   schedule  nightly at 02:00 UTC: full E2E suite on chromium, firefox and webkit,
 #             security audits and the Trivy image scan
 #   workflow_dispatch  manual: choose the E2E scope and the browsers
@@ -20,7 +23,19 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - 'README*.md'
+      - 'decisions/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
   pull_request:
+    paths-ignore:
+      - 'README*.md'
+      - 'decisions/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
   schedule:
     - cron: '0 2 * * *' # 02:00 UTC every day
   workflow_dispatch:

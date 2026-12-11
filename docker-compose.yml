@@ -18,9 +18,11 @@ x-logging: &logging
     max-size: "10m"
     max-file: "5"
 
+# Both files are optional here so that `config -q` works on a fresh checkout.
+# scripts/compose.sh (used by the Makefile) refuses to run without the env file.
 x-app-env-file: &app-env-file
   - path: ${APP_ENV_FILE:-.env}
-    required: true
+    required: false
   - path: ${APP_ENV_FILE_LOCAL:-.env.local}
     required: false
 

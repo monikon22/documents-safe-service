@@ -30,7 +30,7 @@ services:
     image: ${APP_IMAGE:?APP_IMAGE is not set}:${IMAGE_TAG:?IMAGE_TAG is not set}
     env_file:
       - path: ${APP_ENV_FILE:-.env}
-        required: true
+        required: false
       - path: ${APP_ENV_FILE_LOCAL:-.env.local}
         required: false
     restart: "no"

@@ -20,7 +20,7 @@ services:
     image: documents-safe-dev:local
     env_file:
       - path: ${APP_ENV_FILE:-.env}
-        required: true
+        required: false
       - path: ${APP_ENV_FILE_LOCAL:-.env.local}
         required: false
     environment:

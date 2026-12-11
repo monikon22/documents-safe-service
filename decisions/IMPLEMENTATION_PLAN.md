@@ -15,18 +15,19 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 (merge after 03b) | in progress (worktree) | — |
 | 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | done (merged) | [STAGE_05](STAGE_05_DECISIONS.md) |
 | 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | done (merged) | [STAGE_06A](STAGE_06A_DECISIONS.md) |
+| 07 | Production deployment: Traefik, rollout, rollback, smoke test | 03, 05 (phase 2 after 03b) | in progress (worktree) | — |
+| 09 | Documentation (README.md / README.ru.md) — draft | 03, 05 | in progress (worktree) | — |
 | 06 | Playwright E2E specs | 04, 05, 06a | pending | — |
-| 07 | Production deployment: Traefik, rollout, rollback, smoke test | 06 | pending | — |
 | 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
-| 08 | GitHub Actions: CI, nightly, GHCR publish | 07, 08a | pending | — |
-| 09 | Documentation (README.md / README.ru.md) | 08 | pending | — |
+| 08 | GitHub Actions: CI, nightly, GHCR publish | 06, 07, 08a | pending | — |
+| 09f | Documentation final sync with 04, 06, 07, 08 | 08 | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 
 **Requirement changes**
 - 2026-12-11 — Nginx removed from the stack by the project owner (MAIN_PROMPT updated). FrankenPHP/Caddy serves both PHP and static assets; Traefik routes directly to `app`; only one custom image (`-app`) is built and published.
 
-**Parallelism** (owner request 2026-12-11: run independent stages concurrently). Work that relies only on fixed contracts runs in isolated git worktrees and is merged into `main` by the orchestrator after review: 05 ∥ 03, 06a ∥ 03, 08a ∥ 03; later 04 ∥ 05-fixes, 08 ∥ 09-drafting where possible.
-Only one agent at a time may run a Docker Compose stack or the `make test-*`/`make ci` targets (they share the `documents-safe-staging` project and 8 GB RAM). Worktree agents may use light one-off containers only (`node:26.15.0-alpine`, `ds-tools:stage01` bind-mounted on their own worktree path).
+**Parallelism** (owner request 2026-12-11: run independent stages concurrently). Work that relies only on fixed contracts runs in isolated git worktrees and is merged into `main` by the orchestrator after review: 05 ∥ 03, 06a ∥ 03, 08a ∥ 03; 03b ∥ 04 (04 isolated via `STAGING_PROJECT=documents-safe-s04`, `IMAGE_TAG=s04`, `TEST_IMAGE`, own ports); 07 and 09-draft moved before E2E/CI on owner request (2026-12-11) because E2E and CI validation take long: 07 phase 1 (authoring + static validation) ∥ 03b/04, 07 phase 2 (rollout smoke test under traffic) once 03b frees Docker; 09 drafted from implemented stages, final sync (09f) after 08.
+At most two Compose stacks at a time, each in its own Compose project with its own host ports and image tags (8 GB RAM). Worktree agents never bind-mount for repeated checks (3.12).
 
 ## 1. Environment facts (verified 2026-12-11)
 

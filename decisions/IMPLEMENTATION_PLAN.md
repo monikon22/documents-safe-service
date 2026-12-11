@@ -11,7 +11,8 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 01 | Laravel foundation & tooling | — | done | [STAGE_01](STAGE_01_DECISIONS.md) |
 | 02 | Runtime infrastructure (Docker, FrankenPHP/Caddy, staging, Makefile core) | 01 | done | [STAGE_02](STAGE_02_DECISIONS.md) |
 | 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | in progress | — |
-| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 | pending | — |
+| 03b | Test performance: no bind mounts, layer order, build once, parallel tests (contract 3.12) | 03 | pending | — |
+| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03, 03b | pending | — |
 | 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | in progress (worktree) | — |
 | 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | in progress (worktree) | — |
 | 06 | Playwright E2E specs | 04, 05, 06a | pending | — |
@@ -244,6 +245,15 @@ All under `tests/e2e/specs/`, helpers under `tests/e2e/support/`, config `playwr
 | `responsive.spec.ts` | mobile/tablet layouts of both pages |
 
 Path → spec mapping lives in `tests/e2e/affected-map.json`; the selector is `scripts/e2e-affected.mjs`.
+
+### 3.12 Test execution performance (owner requirement 2026-12-11)
+
+- **No bind mounts** for tests, lint, static analysis or E2E — locally or in CI. Bind mounts from the Windows/WSL filesystem (`/mnt/d`, `D:/...`) make PHP autoloading and Node module resolution orders of magnitude slower. Sources are baked into images through the BuildKit context; `.dockerignore` keeps the context small.
+- **Layer order**: dependency layers depend only on lockfiles. The `dev` image is `base` + a `vendor-dev` stage (`composer install` with dev deps from `composer.json`/`composer.lock` only) + source `COPY` + `dump-autoload`. A code-only change must rebuild only the final COPY/autoload layers (target: warm rebuild in seconds, never a fresh `composer install`). Same for the Playwright image (`npm ci` layer keyed on `package-lock.json`).
+- **Build once per invocation**: `make ci` / `make test` build the test image once and reuse it for lint, analyse, unit and integration runs.
+- **Parallelism**: `brianium/paratest` as a dev dependency; Unit, Feature and Integration suites run with `php artisan test --parallel` (process count configurable, default = CPU count) unless measurements show a suite is faster serially — then document why. MySQL parallel testing uses per-process databases `documents_test_test_N`: the app account gets privileges on `documents\_test%` via `docker/mysql/init`. Tests must be isolation-safe under parallel execution (no shared files/queues/keys without per-process suffixes — `ParallelTesting::token()`). PHPStan uses its parallel mode; Pint uses `--parallel` if the installed version supports it. Playwright uses multiple workers with per-test data isolation.
+- Worktree agents must not bind-mount their worktree into PHP containers for repeated runs; they build a uniquely tagged `dev` image from their worktree (`docker build --target dev -t documents-safe-dev:<branch> .`) and run checks in it.
+- Timings (cold and warm) of `make lint`, `make analyse`, `make test-unit`, `make test-integration`, `make ci` are recorded in the stage decisions.
 
 ## 4. Rules for every implementation agent
 

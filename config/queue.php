@@ -1,5 +1,11 @@
 <?php
 
+use App\Queue\ConfirmingRabbitMQQueue;
+
+// php-amqplib refuses a read/write timeout below twice the heartbeat, and
+// a worker that is busy with a job cannot answer heartbeats in the meantime.
+$rabbitmqHeartbeat = (int) env('RABBITMQ_HEARTBEAT', 30);
+
 return [
 
     /*
@@ -87,16 +93,23 @@ return [
                 ],
             ],
             'options' => [
-                'heartbeat' => (int) env('RABBITMQ_HEARTBEAT', 30),
+                'heartbeat' => $rabbitmqHeartbeat,
+                // Fail fast when the broker is down: connecting and every
+                // synchronous AMQP call (declare, confirm.select) is bounded.
+                'connection_timeout' => (float) env('RABBITMQ_CONNECTION_TIMEOUT', 3),
+                'read_timeout' => (float) max(2 * $rabbitmqHeartbeat, 3),
+                'write_timeout' => (float) max(2 * $rabbitmqHeartbeat, 3),
+                'channel_rpc_timeout' => 10.0,
                 'queue' => [
                     // Permanently failed jobs are re-routed to "<queue>.failed".
                     'reroute_failed' => true,
                     'failed_routing_key' => '%s.failed',
+                    // Seconds to wait for the broker to confirm a publish.
+                    'confirm_timeout' => (float) env('RABBITMQ_CONFIRM_TIMEOUT', 5),
                 ],
             ],
-            // Queue implementation: "default" for the library class. The
-            // publisher-confirming class is configured in the messaging stage.
-            'worker' => 'default',
+            // Publishes with publisher confirms (see the class comment).
+            'worker' => ConfirmingRabbitMQQueue::class,
             'after_commit' => false,
         ],
 

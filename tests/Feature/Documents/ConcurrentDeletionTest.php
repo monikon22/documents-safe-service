@@ -95,7 +95,9 @@ class ConcurrentDeletionTest extends TestCase
 
     /**
      * Starts $count PHP processes, each booting the application with its own
-     * database connection, and releases them at the same instant.
+     * database connection, and releases them at the same instant: every child
+     * reports "ready" once it has booted and then waits for a line on stdin,
+     * which the parent writes to all of them in one go.
      *
      * @return list<string> sorted "won" / "lost" results
      */
@@ -105,7 +107,9 @@ class ConcurrentDeletionTest extends TestCase
             require 'vendor/autoload.php';
             $app = require 'bootstrap/app.php';
             $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-            while (microtime(true) < (float) getenv('RACE_START')) { usleep(100); }
+            fwrite(STDOUT, "ready\n");
+            fflush(STDOUT);
+            fgets(STDIN);
             $won = $app->make(App\Services\Documents\DocumentDeletionService::class)
                 ->delete(getenv('RACE_ID'), App\Enums\DeletionReason::from(getenv('RACE_REASON')));
             echo $won ? 'won' : 'lost';
@@ -116,15 +120,27 @@ class ConcurrentDeletionTest extends TestCase
             'DB_DATABASE' => (string) config('database.connections.'.config('database.default').'.database'),
             'RACE_ID' => $id,
             'RACE_REASON' => $reason->value,
-            'RACE_START' => (string) (microtime(true) + 4),
         ]);
 
         $processes = [];
 
         for ($i = 0; $i < $count; $i++) {
-            $process = proc_open([PHP_BINARY, '-r', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), $env);
+            $process = proc_open([PHP_BINARY, '-r', $script], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), $env);
             $this->assertIsResource($process);
+            stream_set_timeout($pipes[1], 60);
             $processes[] = [$process, $pipes];
+        }
+
+        foreach ($processes as [, $pipes]) {
+            if (fgets($pipes[1]) !== "ready\n") {
+                stream_set_blocking($pipes[2], false);
+                $this->fail('A racing process did not boot: '.stream_get_contents($pipes[2]));
+            }
+        }
+
+        foreach ($processes as [, $pipes]) {
+            fwrite($pipes[0], "go\n");
+            fclose($pipes[0]);
         }
 
         $results = [];

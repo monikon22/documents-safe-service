@@ -1,22 +1,23 @@
-# Caddyfile for the Octane worker, started by docker/app/start-http.
+# Caddyfile for `php artisan octane:frankenphp --caddyfile=/etc/frankenphp/Caddyfile`.
 #
-# Based on Octane's stub (vendor/laravel/octane/src/Commands/stubs/Caddyfile)
-# and fed with the same placeholders: start-http exports what `octane:frankenphp`
-# would, docker-entrypoint adds CADDY_MAX_BODY_SIZE (derived from UPLOAD_MAX_BYTES).
+# Based on Octane's stub (vendor/laravel/octane/src/Commands/stubs/Caddyfile).
+# Octane fills the CADDY_* and APP_PUBLIC_PATH placeholders; docker-entrypoint
+# adds CADDY_MAX_BODY_SIZE (derived from UPLOAD_MAX_BYTES).
 #
 # FrankenPHP is the only HTTP server: it serves public/ files itself and hands
 # every other request to the Octane worker. TLS ends at Traefik, so this
 # listens on plain HTTP and never tries to obtain certificates.
-
 {
 	auto_https off
 	skip_install_trust
 
-	# Nothing needs the admin API: workers restart with the container.
-	admin off
+	# The admin API stays on the loopback interface; Octane uses it to stop the
+	# server when the container receives SIGTERM.
+	admin {$CADDY_SERVER_ADMIN_HOST}:{$CADDY_SERVER_ADMIN_PORT}
 
 	# On stop, let running requests (uploads included) finish for up to this
-	# long. Keep it below the container stop_grace_period.
+	# long. Octane waits for the stop call with a 30s HTTP timeout, and the
+	# container stop_grace_period must be longer than this.
 	grace_period 25s
 
 	servers {
@@ -38,12 +39,14 @@
 	}
 }
 
-http://:8000 {
-	# JSON access log on stdout; server and PHP messages go to stderr as JSON.
+{$CADDY_SERVER_SERVER_NAME} {
+	# JSON access log. `octane:frankenphp --log-level=...` makes Octane's
+	# wrapper forward the server's stderr unchanged to its stdout, which is
+	# what `docker logs` shows (the wrapper drops the server's own stdout).
 	log {
-		output stdout
+		output stderr
 		format json
-		level {$CADDY_LOG_LEVEL}
+		level {$CADDY_SERVER_LOG_LEVEL}
 	}
 
 	route {

@@ -9,7 +9,7 @@
   - `app`: source, vendor, `public/build/manifest.json`; hashed files sit in `/app/build-assets/`; `composer dump-autoload --classmap-authoritative --no-dev` (Composer is bind-mounted for that step only, so it is not in the image); `storage`, `bootstrap/cache` and `public/build/assets` belong to `app`, the code stays root-owned; `USER app`; exec-form `ENTRYPOINT` and `CMD`; OCI labels `revision` and `version` from the build args `APP_REVISION` / `APP_VERSION`.
   - `dev`: `app` plus `composer install` with dev packages, `tests/`, `phpunit.xml`, `phpstan.neon`, `pint.json`. Used by lint, static analysis and tests, no bind mount.
 - **`.dockerignore`** drops `.git`, every `.env*`, `vendor`, `node_modules`, `public/build`, `storage`, `bootstrap/cache/*.php`, `decisions`, scripts, compose files and so on. No env file can enter an image.
-- **`docker/app/`**: `Caddyfile`, `docker-entrypoint`, `start-http`, `php.ini`.
+- **`docker/app/`**: `Caddyfile`, `docker-entrypoint`, `php.ini`.
 - **`GET /health`** (`HealthController`, route name `health`): `{status, checks:{database, redis, storage}}`, 200 or 503. RabbitMQ is not checked. Failures are logged and never appear in the response. Database timeout `DB_CONNECT_TIMEOUT` (5 s) and Redis `timeout`/`read_write_timeout` (2 s / 5 s) were added to `config/database.php`.
 - **Compose**: `docker-compose.yml` (production stack), `docker-compose.staging.yml` (init, Mailpit, host ports, MySQL init script), `docker-compose.test.yml` (`tests` service).
 - **Env templates**: `.env.example` (production), `.env.staging` (ready to use), `scripts/ensure-app-key.sh`.
@@ -19,28 +19,23 @@
 
 ## Decisions and rationale
 
-### HTTP server start: `frankenphp run`, not `octane:frankenphp` (deviation)
+### HTTP server start: `octane:frankenphp --caddyfile=...`
 
-The task asked for `php artisan octane:frankenphp --caddyfile=...`. The option does exist (`--caddyfile=`, together with `--workers`, `--max-requests`, `--log-level`), and the command works. It was dropped after a graceful-shutdown test:
+The container runs `php artisan octane:frankenphp --host=0.0.0.0 --port=8000 --admin-host=127.0.0.1 --admin-port=2019 --workers=$OCTANE_WORKERS --max-requests=$OCTANE_MAX_REQUESTS --caddyfile=/etc/frankenphp/Caddyfile --log-level=$CADDY_LOG_LEVEL` (through `sh -c exec`, because exec-form `CMD` does not expand variables). Octane finds `/usr/local/bin/frankenphp` on `PATH`, so it never tries to download a binary; `public/frankenphp-worker.php` is copied from Octane's stub at build time.
 
-- The command is a PHP wrapper. On SIGTERM `handleSignal()` posts to Caddy's admin `/stop` and calls `exit(0)` straight away. With the wrapper as the main process the container ends before Caddy has drained.
-- Measured: a throttled 3 MB upload (`curl --limit-rate 500k`) with `docker stop` in the middle was reset (`curl` exit 55) and the container exited with 137.
-- The wrapper also drops everything the server writes to stdout, so the access log would be lost unless the `--log-level` option is given, and it keeps a polling PHP process around for nothing.
-- Octane downloads a binary only if `frankenphp` is not on `PATH`; here it is, so that was never an issue.
+Why `--log-level` is always passed: the wrapper discards the server's stdout and re-renders stderr, unless `--log-level` is given, in which case it forwards stderr unchanged. The Caddyfile therefore logs to stderr, and every line shows up as JSON in `docker logs`.
 
-`docker/app/start-http` therefore execs `frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile` and exports the same variables Octane would (`APP_BASE_PATH`, `APP_PUBLIC_PATH`, `LARAVEL_OCTANE=1`, `MAX_REQUESTS`, `REQUEST_MAX_EXECUTION_TIME`, the worker `num` directive). The Caddyfile is Octane's stub with our changes. `public/frankenphp-worker.php` is copied from Octane's stub at build time. The Octane worker, listeners and `max_requests` config are used as before.
-
-Result with the new start: the same upload finished (`http=404` after 5.9 s, because there is no such route yet) while `docker compose stop app` was running; the container exited 0 after 4.6 s. `octane:reload` and `octane:status` do not work (there is no state file); a rollout replaces containers, so they are not needed.
+History: the first Dockerfile (commit `177625b`) started `frankenphp run` directly, and its commit message says the wrapper cuts uploads off. That claim came from a confounded test (the container had a 1 s stop timeout, which broke the direct start in the same way) and is wrong. The fair test of the wrapper, a throttled 3 MB upload plus `docker stop -t 30` or `docker kill -s TERM`: the upload finished (`http=404`, 5.9 s), exit code 0. Octane's signal handler waits for the admin `/stop` call, which only returns after Caddy has drained, and exits afterwards. The direct start was therefore reverted to Octane's command (see the commits table).
 
 ### Stop signal and grace periods
 
-`STOPSIGNAL SIGTERM`. FrankenPHP is the main process; on SIGTERM Caddy logs "shutting down apps", stops accepting connections and waits up to `grace_period 25s` for running requests. `stop_grace_period: 35s` for `app` leaves 10 s slack. `queue-worker` gets 70 s (job timeout 60 s), `scheduler` 20 s. `init: true` (tini) is set for all PHP services so SIGTERM reaches the process in a defined way, and `schedule:work` does not hang until SIGKILL.
+`STOPSIGNAL SIGTERM`. Octane's wrapper traps it, posts to the admin API (`127.0.0.1:2019`), and Caddy stops accepting connections and waits up to `grace_period 25s` for running requests. The wrapper's call to `/stop` uses Laravel's default 30 s HTTP timeout, so the grace period has to stay below that. `stop_grace_period: 35s` for `app` leaves slack on top. `queue-worker` gets 70 s (job timeout 60 s), `scheduler` 20 s. `init: true` (tini) is set for all PHP services so SIGTERM reaches the process in a defined way, and `schedule:work` does not hang until SIGKILL.
 
-Note: on this Docker Desktop the plain `docker stop` default turned out to be 1 s for the containers created by `docker run`, so a graceful test must go through Compose (it applies `stop_grace_period`) or `docker stop -t 30`.
+Note: on this Docker Desktop a container created by plain `docker run` got a stop timeout of 1 s, so graceful-stop tests must go through Compose (it applies `stop_grace_period`) or `docker stop -t 30`.
 
 ### Caddyfile
 
-- `auto_https off`, plain HTTP on `:8000`, `admin off` (no admin API; nothing needs it).
+- `auto_https off`, plain HTTP on `:8000` (`CADDY_SERVER_SERVER_NAME` from Octane), admin API on `127.0.0.1:2019` only (Octane stops the server through it).
 - Timeouts: `read_header 10s`, `read_body 2m`, `write 2m`, `idle 2m` (above Traefik's 90 s idle timeout).
 - `request_body max_size {$CADDY_MAX_BODY_SIZE}`; larger bodies get 413 before PHP sees them.
 - `encode zstd gzip`.
@@ -48,7 +43,7 @@ Note: on this Docker Desktop the plain `docker stop` default turned out to be 1 
 - Denied with 404: any path segment starting with a dot (except `/.well-known/`), and any `*.php` path (`/index.php`, `/frankenphp-worker.php`, `/x.php/y`). Only `public/` is the root, so `composer.json`, `.env`, `vendor` and friends do not exist as URLs at all.
 - `/build/assets/*` gets `Cache-Control: public, max-age=31536000, immutable` only when the file exists (`file` matcher). During a rollout a missing hashed file answers 404 with `no-cache, private`, so a 404 is never cached as immutable. Laravel responses keep their own `no-cache, private`.
 - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
-- JSON access log on stdout (`/up` and `/health` are skipped), server and PHP messages as JSON on stderr, level `CADDY_LOG_LEVEL` (default INFO). Every line of `docker compose logs` is JSON.
+- JSON access log (`/up` and `/health` are skipped) and server messages on stderr, level `CADDY_LOG_LEVEL` (default INFO), forwarded by Octane's wrapper to the container's stdout. Checked: every line of `docker compose logs app` parses as JSON.
 - `grace_period 25s`.
 
 ### Upload limits
@@ -76,7 +71,7 @@ Deviation: the manifest key contains a digest of the manifest. With the git revi
 ### Image details worth knowing
 
 - `setcap -r /usr/local/bin/frankenphp`: the binary ships with `CAP_NET_BIND_SERVICE`; with `cap_drop: ALL` the kernel refuses to exec it ("Operation not permitted"). We bind 8000, so the capability is not needed.
-- `HEALTHCHECK NONE`: the base image probes Caddy's admin API, which is off here; scheduler and worker would otherwise be unhealthy and `up --wait` would fail. Only `app` has a health check (in Compose).
+- `HEALTHCHECK NONE`: the base image probes Caddy's admin metrics endpoint, which this setup does not serve (the first run showed scheduler and worker unhealthy, which made `up --wait` fail). Only `app` has a health check (in Compose).
 - No `config:cache` at build time: it would bake build-time defaults into the image.
 - The `dev` image gets an empty `.env` and a writable `/app` so PHPUnit does not report dotenv's suppressed "file not found" as a warning in every test and can write its result cache.
 - `public/storage` does not exist, so `/storage/...` is not a static path. Today Laravel answers `/storage/app/private/probe` with 403 (the skeleton's `serve => true` route of the local disk); see limitations.
@@ -102,11 +97,11 @@ Deviation: the manifest key contains a digest of the manifest. With the git revi
 
 - `app/` holds only the framework skeleton (`AppServiceProvider` is empty); no singletons, static properties or request state. The only request-adjacent code, `HealthController`, is stateless.
 - `config/octane.php` was not touched: `Octane::prepareApplicationForNextOperation()` / `prepareApplicationForNextRequest()` listeners, flush listeners and `max_requests` are as Stage 01 left them. Database and Redis connections are not held across a broken link: while MySQL and Redis were stopped and started again, the long-running worker answered `/health` 503 and then 200 again without a restart (see validation).
-- Worker settings: `OCTANE_WORKERS` (default 4 in `.env.example`, 2 in `.env.staging`, `auto` allowed) becomes the `num` directive of the Caddy `worker` block; `OCTANE_MAX_REQUESTS` (500) is `MAX_REQUESTS` for the worker script, which exits after that many requests and is restarted by FrankenPHP. `OCTANE_MAX_EXECUTION_TIME` (default 30) maps to `REQUEST_MAX_EXECUTION_TIME`. Each worker holds a booted copy of the application (not measured here; `.env.example` assumes roughly 50-100 MB), so size `OCTANE_WORKERS` to the memory available.
+- Worker settings: `OCTANE_WORKERS` (default 4 in `.env.example`, 2 in `.env.staging`, `auto` allowed) is passed as `--workers`, which becomes the `num` directive of the Caddy `worker` block; `OCTANE_MAX_REQUESTS` (500) is Octane's `--max-requests`, which reaches the worker script as `MAX_REQUESTS`, which exits after that many requests and is restarted by FrankenPHP. Octane passes `config('octane.max_execution_time', 30)` as `REQUEST_MAX_EXECUTION_TIME`. Each worker holds a booted copy of the application (not measured here; `.env.example` assumes roughly 50-100 MB), so size `OCTANE_WORKERS` to the memory available.
 
 ## Modified components
 
-New: `Dockerfile`, `.dockerignore`, `docker/app/{Caddyfile,docker-entrypoint,start-http,php.ini}`, `docker/mysql/init/01-test-database.sql`, `docker-compose.yml`, `docker-compose.staging.yml`, `docker-compose.test.yml`, `.env.staging`, `Makefile`, `scripts/{compose,ensure-app-key,lib,run-tests,staging-urls}.sh`, `app/Http/Controllers/HealthController.php`, `database/seeders/StagingSeeder.php`, `tests/Feature/HealthEndpointTest.php`.
+New: `Dockerfile`, `.dockerignore`, `docker/app/{Caddyfile,docker-entrypoint,php.ini}`, `docker/mysql/init/01-test-database.sql`, `docker-compose.yml`, `docker-compose.staging.yml`, `docker-compose.test.yml`, `.env.staging`, `Makefile`, `scripts/{compose,ensure-app-key,lib,run-tests,staging-urls}.sh`, `app/Http/Controllers/HealthController.php`, `database/seeders/StagingSeeder.php`, `tests/Feature/HealthEndpointTest.php`.
 Changed: `.env.example` (rewritten), `.gitignore` (`.env.local`), `bootstrap/app.php` (`/health` route), `config/database.php` (timeouts), `database/seeders/DatabaseSeeder.php`.
 
 ## Validation
@@ -143,11 +138,11 @@ Build output contains one `Image documents-safe-app:staging Building` / `Built`.
 | `/.env`, `/composer.json`, `/.git/config`, `/vendor/autoload.php`, `/index.php`, `/frankenphp-worker.php`, `/build/assets/.manifests/x.json` | 404 |
 | `--path-as-is` `/../.env`, `/%2e%2e/.env`, `/..%2f.env`, `/build/../../.env`, `/../composer.json`, `/build/%2e%2e/%2e%2e/composer.json` | 404 |
 | `/storage/app/private/probe` | 403 (Laravel's local-disk route, no file served) |
-| process list in `app` | PID 1 `docker-init`, PID 7 `frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile`; user `app` (1000) |
+| process list in `app` | PID 1 `docker-init`, PID 7 `php artisan octane:frankenphp ...` (Octane wrapper), PID 42 `frankenphp run -c /etc/frankenphp/Caddyfile`; user `app` (1000) |
 
 ### Upload limits
 
-`docker compose exec app /usr/local/bin/docker-entrypoint php -i | grep -E '^(upload_max_filesize|post_max_size)'` -> `post_max_size => 12582912`, `upload_max_filesize => 11534336` (for `UPLOAD_MAX_BYTES=10485760`). The same variables are in the environment of the `frankenphp` process (`/proc/7/environ`, including `CADDY_MAX_BODY_SIZE=12582912`). Multipart requests: 1 KB -> 404 (no route yet, reached Laravel), 11 MB -> 404 (reached Laravel), 14 MB -> 413 from Caddy; a chunked 14 MB body -> 413. `/health` answered 200 right after, so the worker was not affected.
+`docker compose exec app /usr/local/bin/docker-entrypoint php -i | grep -E '^(upload_max_filesize|post_max_size)'` -> `post_max_size => 12582912`, `upload_max_filesize => 11534336` (default `UPLOAD_MAX_BYTES=10485760`). Because these equal the php.ini fallbacks, it was repeated with a non-default value: `docker run --rm -e UPLOAD_MAX_BYTES=1048576 documents-safe-app:staging php -i` -> `post_max_size => 3145728`, `upload_max_filesize => 2097152`. The 14 MB request below is rejected by the Caddy limit derived from the same value. Multipart requests: 1 KB -> 404 (no route yet, reached Laravel), 11 MB -> 404 (reached Laravel), 14 MB -> 413 from Caddy; a chunked 14 MB body -> 413. `/health` answered 200 right after, so the worker was not affected.
 
 ### Health with failing dependencies
 
@@ -155,7 +150,7 @@ Build output contains one `Image documents-safe-app:staging Building` / `Built`.
 
 ### Graceful stop
 
-3 MB multipart upload throttled to 500 KB/s, `docker compose ... stop app` after 2 s: the upload completed (`http=404`, 5.9 s), `app` exited 0 after 4.6 s. The same test through Octane's wrapper: upload reset, exit 137 (see decisions).
+3 MB multipart upload throttled to 500 KB/s, `bash scripts/compose.sh staging stop app` after 2 s: the upload completed (`http=404`, 5.9 s), `app` exited 0 after 4.1 s. Also checked with the bare image (`docker stop -t 30` and `docker kill -s TERM`): same result. A `restart` of `app` (stale Octane state file in the container) came back healthy.
 
 ### Asset transition
 
@@ -181,7 +176,7 @@ make help              -> lists all targets
 ```
 First `make lint` failed on `fully_qualified_strict_types` (fixed); first `test-integration` failed on two Stage 01 assertions that the test container's env had changed (`RABBITMQ_QUEUE`, `TESTING_ENDPOINTS_ENABLED`); the `RABBITMQ_QUEUE` override was removed and the endpoint flag is forced to false in the `tests` service.
 
-`make staging-stop` was run at the end; volumes remain.
+The whole sequence (`down -v`, `make staging`, HTTP checks, graceful stop, `make ci`) was rerun after switching back to `octane:frankenphp`: `make staging` exit 0 with one image build and one init start, `make ci` exit 0 (same results as above), no "Caddyfile input is not formatted" warning, 17 of 17 log lines valid JSON. `make staging-stop` was run at the end; volumes remain.
 
 ## Commits
 
@@ -195,11 +190,11 @@ First `make lint` failed on `fully_qualified_strict_types` (fixed); first `test-
 | `1244810` | chore(env): add production and staging env templates |
 | `a97ad82` | build(make): add staging and test targets |
 | `297a6e4` | build(compose): make env_file optional so config validates on a fresh checkout |
-| next commit | docs(stage-02): add stage decisions draft |
+| `c6326a1` | docs(stage-02): add stage decisions draft |
+| next commit | build(docker): start the server through octane:frankenphp (reverts the direct frankenphp start of `177625b`, also fixes the Caddyfile format warning, adds `LOG_STDERR_FORMATTER` note, updates this file) |
 
 ## Known limitations
 
-- `octane:frankenphp` is not the start command (reasons above). `octane:reload`/`octane:status` are unavailable.
 - Production targets (`make production*`), Traefik overlays, `docker rollout`, drain hook and smoke test are Stage 07. The healthcheck already honours `/tmp/drain`; `stop_grace_period` and Caddy `grace_period` are set, but not yet exercised through a rollout. A `production` Compose project was only validated (`config -q`), never started.
 - The whole env file goes into every application container, so `MYSQL_ROOT_PASSWORD` is visible in `app`, `scheduler`, `queue-worker`. With an external database it is unused and can stay empty.
 - Env files must not contain `$` and `${...}` (Compose interpolates them); passwords with `$` need `$$`.

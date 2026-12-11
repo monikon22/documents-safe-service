@@ -37,8 +37,8 @@ RUN groupadd --gid 1000 app \
 # container drops all capabilities.
 RUN setcap -r /usr/local/bin/frankenphp
 
-# The base image probes Caddy's admin API, which is switched off here. Services
-# define their own health checks in Compose; scheduler and worker have none.
+# The base image probes Caddy's admin API on the default port; this image uses
+# /health through Compose instead, and scheduler and worker have no probe.
 HEALTHCHECK NONE
 
 WORKDIR /app
@@ -123,18 +123,20 @@ RUN --mount=type=bind,from=composer-bin,source=/usr/bin/composer,target=/usr/bin
 RUN chown -R app:app storage bootstrap/cache public/build/assets
 
 COPY docker/app/Caddyfile /etc/frankenphp/Caddyfile
-COPY --chmod=0755 docker/app/docker-entrypoint docker/app/start-http /usr/local/bin/
+COPY --chmod=0755 docker/app/docker-entrypoint /usr/local/bin/docker-entrypoint
 
 USER app
 EXPOSE 8000
 
-# FrankenPHP is the main process (start-http execs into it). SIGTERM makes
-# Caddy stop accepting connections and wait up to grace_period for running
-# requests, so uploads in flight finish during a rollout.
+# Octane's wrapper (PID 1 after the entrypoint) traps SIGTERM and asks Caddy to
+# stop through the admin API; Caddy then waits up to grace_period (25s) for
+# running requests, so uploads in flight finish during a rollout.
 STOPSIGNAL SIGTERM
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
-CMD ["/usr/local/bin/start-http"]
+# sh -c expands the variables; exec keeps PHP as the process that gets the
+# signal. --log-level makes Octane pass the server's JSON log through.
+CMD ["sh", "-c", "exec php artisan octane:frankenphp --host=0.0.0.0 --port=8000 --admin-host=127.0.0.1 --admin-port=2019 --workers=${OCTANE_WORKERS:-4} --max-requests=${OCTANE_MAX_REQUESTS:-500} --caddyfile=/etc/frankenphp/Caddyfile --log-level=${CADDY_LOG_LEVEL:-INFO}"]
 
 # ---------------------------------------------------------------------------
 # dev: app plus dev dependencies and tests, for lint, analyse and phpunit

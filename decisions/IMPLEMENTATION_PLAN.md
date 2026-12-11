@@ -22,7 +22,8 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | done (green on GitHub, run 48840754920) | [STAGE_08](STAGE_08_DECISIONS.md) |
 | 08b | CI skip for documentation: `[skip ci]` convention (GitHub native) documented in AGENTS.md and README, `paths-ignore` for docs-only changes (`README*.md`, `decisions/**`, `docs/**`) on push/pull_request, note about required status checks | 08 (after the first GitHub run) | done | [STAGE_08B](STAGE_08B_DECISIONS.md) |
 | 09f | Documentation final sync (first release, without E2E specs) | 08, 08b | in progress | — |
-| 06 | Playwright E2E specs (owner: last stage, after the first release) | 06s, 09f | pending | — |
+| fr | Final review fixes (audit): image name in .env.example, runtime npm deps + audit, SESSION_SECURE_COOKIE, CSP + delete throttle, octane stub, documented limitations | 09f | in progress | — |
+| 06 | Playwright E2E specs (owner: last stage, after the first release). Checklist: remove `--pass-with-no-tests` from `scripts/run-e2e.sh`; give `only_changed` a real Git context or drop it from the selector output; rate-limit headroom for parallel uploads | 06s, 09f, fr | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 
 **Requirement changes**

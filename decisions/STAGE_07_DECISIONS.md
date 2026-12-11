@@ -170,3 +170,7 @@ Not exercised by the smoke test: a registry pull (`SKIP_PULL=1`), TLS/ACME routi
 - The `scheduler` is recreated, not rolled: a task that is running at that moment is stopped with the container and picked up by the next minute, protected by Redis locks.
 - The database is never rolled back (see above).
 - Runtime behaviour is verified only by the one smoke run above (Docker Desktop, WSL, one host).
+
+## Orchestrator review
+
+Reviewed `deploy.sh` (non-blocking `flock`, OCI label verification, `--no-recreate` infra, one-off migration container from the new image, `docker rollout` with a drain pre-stop hook whose pause is derived from the healthcheck interval × retries + timeout + margin, background services recreated separately, explicit exit codes, release record), overrides and Makefile targets. Phase 2 smoke results accepted as reported (≈5600 requests across both scenarios, 0 failures, 476/476 uploads 201, failed-readiness deploy exits 9 with the old release serving). Not covered locally (documented limitation): registry pull from GHCR, TLS/ACME routing, `rollback.sh` end to end (shares the `deploy.sh` path), external MySQL/Redis. The commit table row for `af7d1e5` reads "next" (history not rewritten). Merged in `7968745`; `make ci` on merged `main` passes.

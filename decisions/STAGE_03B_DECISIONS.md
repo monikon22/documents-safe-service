@@ -57,3 +57,7 @@ Flakiness: the integration suite passed 5 of 5 times with 2 workers, 3 of 3 with
 - Existing `mysql-data` volumes need `make staging-destroy` for the `documents_test%` grant.
 - Parallel gain is about 1 s on today's 92 tests; timings on this machine are noisy.
 - Pint `--parallel` and lint/analyse concurrency were measured or estimated, not adopted.
+
+## Orchestrator review
+
+Accepted. The owner asked to cut benchmarking short; cells marked "not measured" were intentionally left. `AGENTS.md` (parallel-safe testing guideline, owner request) reviewed: concrete, matches the implementation. PHPUnit 12.5 → 13.5 (dev only) required by paratest on PHP 8.6 — accepted. Verified by the orchestrator on fully merged `main` (`37fc48c`, Stages 03b + 04 + 07 + 09): `make staging-destroy && make ci` → exit 0 in 64 s; Pint 109 files PASS, PHPStan no errors, Unit 88 passed (178 assertions), Feature+Integration in parallel OK (130 tests, 719 assertions), including Stage 04's real-RabbitMQ tests.

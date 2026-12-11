@@ -54,3 +54,7 @@ See `git log` on the branch: `docs(readme): add russian readme`, `docs(readme): 
 - The Windows WSL example uses a generic path, not tested on this machine.
 - Windows Git Bash and PowerShell users cannot run the `docker run -v "$PWD:/app"` examples directly; they need WSL.
 - Numbers (test counts, timings) are deliberately absent until the stages that produce them are merged.
+
+## Orchestrator review
+
+Draft accepted: Russian written first and translated to English, natural prose, structurally identical files, 20 balanced SYNC blocks per file. Merged in `37fc48c`. Open SYNC blocks are closed by Stage 09f.

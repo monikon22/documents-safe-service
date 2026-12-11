@@ -11,19 +11,21 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 01 | Laravel foundation & tooling | — | done | [STAGE_01](STAGE_01_DECISIONS.md) |
 | 02 | Runtime infrastructure (Docker, FrankenPHP/Caddy, staging, Makefile core) | 01 | done | [STAGE_02](STAGE_02_DECISIONS.md) |
 | 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | done | [STAGE_03](STAGE_03_DECISIONS.md) |
-| 03b | Test performance: no bind mounts, layer order, build once, parallel tests (contract 3.12) | 03 | in progress | — |
-| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 (merge after 03b) | in progress (worktree) | — |
+| 03b | Test performance: no bind mounts, layer order, build once, parallel tests (contract 3.12) | 03 | done | [STAGE_03B](STAGE_03B_DECISIONS.md) |
+| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 | done (merged) | [STAGE_04](STAGE_04_DECISIONS.md) |
 | 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | done (merged) | [STAGE_05](STAGE_05_DECISIONS.md) |
 | 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | done (merged) | [STAGE_06A](STAGE_06A_DECISIONS.md) |
-| 07 | Production deployment: Traefik, rollout, rollback, smoke test | 03, 05 (phase 2 after 03b) | in progress (worktree) | — |
-| 09 | Documentation (README.md / README.ru.md) — draft | 03, 05 | in progress (worktree) | — |
-| 06 | Playwright E2E specs | 04, 05, 06a | pending | — |
+| 07 | Production deployment: Traefik, rollout, rollback, smoke test | 03, 05 (phase 2 after 03b) | done (merged) | [STAGE_07](STAGE_07_DECISIONS.md) |
+| 09 | Documentation (README.md / README.ru.md) — draft | 03, 05 | done (merged) | [STAGE_09](STAGE_09_DECISIONS.md) |
+| 06s | E2E scaffold: Playwright config, runner image, support helpers, make targets, CI job (passes with no specs) | 04, 05, 06a | in progress | — |
 | 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
-| 08 | GitHub Actions: CI, nightly, GHCR publish | 06, 07, 08a | pending | — |
-| 09f | Documentation final sync with 04, 06, 07, 08 | 08 | pending | — |
+| 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | in progress | — |
+| 09f | Documentation final sync (first release, without E2E specs) | 08 | pending | — |
+| 06 | Playwright E2E specs (owner: last stage, after the first release) | 06s, 09f | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 
 **Requirement changes**
+- 2026-12-11 — Owner: ship the first release without E2E specs. CI and the E2E scaffold (config, runner image, helpers, make targets, CI job) come now; the Playwright specs are the last stage.
 - 2026-12-11 — Nginx removed from the stack by the project owner (MAIN_PROMPT updated). FrankenPHP/Caddy serves both PHP and static assets; Traefik routes directly to `app`; only one custom image (`-app`) is built and published.
 
 **Parallelism** (owner request 2026-12-11: run independent stages concurrently). Work that relies only on fixed contracts runs in isolated git worktrees and is merged into `main` by the orchestrator after review: 05 ∥ 03, 06a ∥ 03, 08a ∥ 03; 03b ∥ 04 (04 isolated via `STAGING_PROJECT=documents-safe-s04`, `IMAGE_TAG=s04`, `TEST_IMAGE`, own ports); 07 and 09-draft moved before E2E/CI on owner request (2026-12-11) because E2E and CI validation take long: 07 phase 1 (authoring + static validation) ∥ 03b/04, 07 phase 2 (rollout smoke test under traffic) once 03b frees Docker; 09 drafted from implemented stages, final sync (09f) after 08.

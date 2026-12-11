@@ -79,6 +79,10 @@ staging-seed: staging-key ## Run the (idempotent) staging seeder
 
 ##@ Quality
 
+.PHONY: test-image
+test-image: ## Build the test image (done once by test and ci)
+	bash scripts/run-tests.sh build
+
 .PHONY: test-unit
 test-unit: ## Unit tests (in the tests container)
 	bash scripts/run-tests.sh unit
@@ -87,8 +91,12 @@ test-unit: ## Unit tests (in the tests container)
 test-integration: ## Feature and integration tests against MySQL documents_test
 	bash scripts/run-tests.sh integration
 
+# The aggregates build the image first and tell the steps to reuse it
+# (target-specific variables reach the prerequisites; `build` ignores it).
+# Run them without -j: the image has to exist before the steps start.
 .PHONY: test
-test: test-unit test-integration ## All automated tests available so far
+test: export SKIP_BUILD = 1
+test: test-image test-unit test-integration ## All automated tests available so far
 
 .PHONY: lint
 lint: ## Code style check (pint --test)
@@ -99,4 +107,5 @@ analyse: ## Static analysis (phpstan)
 	bash scripts/run-tests.sh analyse
 
 .PHONY: ci
-ci: lint analyse test-unit test-integration ## Local CI: lint, analyse, unit, integration
+ci: export SKIP_BUILD = 1
+ci: test-image lint analyse test-unit test-integration ## Local CI: lint, analyse, unit, integration

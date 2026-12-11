@@ -2,8 +2,11 @@
 # Runs a check inside the `tests` container (image target "dev", no bind
 # mount) of the staging stack.
 #
-#   scripts/run-tests.sh unit|integration|lint|analyse
+#   scripts/run-tests.sh build|unit|integration|lint|analyse
 #
+# build        Builds the test image (the tests service, target "dev").
+#              Every other kind builds it first, unless SKIP_BUILD=1: the
+#              aggregate Makefile targets (test, ci) build once and set it.
 # unit         Unit suite, no services needed.
 # integration  Feature and Integration suites against the MySQL database
 #              documents_test, Redis database 15 and RabbitMQ of the stack.
@@ -49,11 +52,14 @@ case "$kind" in
         fi
         command=(php artisan test --testsuite=Feature,Integration)
         ;;
+    build)
+        exec "${compose[@]}" build tests
+        ;;
     *)
-        echo "usage: run-tests.sh unit|integration|lint|analyse" >&2
+        echo "usage: run-tests.sh build|unit|integration|lint|analyse" >&2
         exit 1
         ;;
 esac
 
-"${compose[@]}" build tests
+[[ "${SKIP_BUILD:-0}" == "1" ]] || "${compose[@]}" build tests
 exec "${compose[@]}" "${run_args[@]}" tests "${command[@]}"

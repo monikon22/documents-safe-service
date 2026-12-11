@@ -6,7 +6,6 @@ use App\Queue\ConfirmingRabbitMQQueue;
 use App\Queue\MessagingTopology;
 use Illuminate\Support\Facades\ParallelTesting;
 use Illuminate\Support\Str;
-use PHPUnit\Framework\Attributes\After;
 use Throwable;
 
 /**
@@ -25,6 +24,11 @@ trait UsesRabbitMQ
         $name = 'test.'.$token.'.'.Str::lower(Str::random(12));
 
         // Registered before anything is declared, so a failing test cleans up too.
+        // beforeApplicationDestroyed: the queue manager is gone after tearDown().
+        if ($this->testQueues === []) {
+            $this->beforeApplicationDestroyed(fn () => $this->deleteTestQueues());
+        }
+
         $this->testQueues[] = $name;
 
         return $name;
@@ -50,7 +54,6 @@ trait UsesRabbitMQ
         return $queue;
     }
 
-    #[After]
     protected function deleteTestQueues(): void
     {
         if ($this->testQueues === []) {

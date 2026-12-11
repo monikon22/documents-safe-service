@@ -138,6 +138,14 @@ if [[ "$target" == "production" ]]; then
         elif [[ -n "$resolver" ]]; then
             die "TRAEFIK_CERT_RESOLVER needs TRAEFIK_TLS_ENABLED=true (or leave it empty)"
         fi
+        # TLS, APP_URL and the session cookie must agree: a Secure cookie over
+        # plain HTTP is dropped by the browser and every POST fails with 419.
+        if [[ "$tls" != "true" && "$(env_value "$env_file" SESSION_SECURE_COOKIE)" == "true" ]]; then
+            die "TRAEFIK_TLS_ENABLED=false serves plain HTTP, but SESSION_SECURE_COOKIE=true: browsers drop the cookie (419). Set SESSION_SECURE_COOKIE=false and an http:// APP_URL, or set TRAEFIK_TLS_ENABLED=true"
+        fi
+        if [[ "$tls" == "true" && "$(env_value "$env_file" APP_URL)" == http://* ]]; then
+            die "TRAEFIK_TLS_ENABLED=true needs an https:// APP_URL, but APP_URL starts with http://"
+        fi
     fi
 fi
 

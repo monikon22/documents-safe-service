@@ -435,9 +435,9 @@ Traefik (подробнее в [разделе о Traefik](#traefik)):
 | `TRAEFIK_ROUTER_NAME` | `documents-safe` | имя роутера |
 | `TRAEFIK_DOMAIN` | `documents.example.com` | домен |
 | `TRAEFIK_NETWORK` | `traefik` | внешняя Docker-сеть Traefik |
-| `TRAEFIK_ENTRYPOINTS` | `web` | точки входа |
-| `TRAEFIK_TLS_ENABLED` | `false` | HTTPS |
-| `TRAEFIK_CERT_RESOLVER` | пусто | ACME-резолвер, пусто значит без ACME |
+| `TRAEFIK_ENTRYPOINTS` | `websecure` | точки входа (`web` для обычного HTTP) |
+| `TRAEFIK_TLS_ENABLED` | `true` | HTTPS; `false` значит обычный HTTP и требует `SESSION_SECURE_COOKIE=false` и `APP_URL` с `http://` |
+| `TRAEFIK_CERT_RESOLVER` | пусто | ACME-резолвер; пусто значит готовый сертификат, который уже есть у Traefik |
 
 Только staging: `STAGING_HTTP_PORT` (8080), `MAILPIT_UI_PORT` (8025), `RABBITMQ_UI_PORT` (15672), все привязаны к `127.0.0.1`.
 
@@ -505,7 +505,7 @@ TLS завершается на Traefik, внутри FrankenPHP слушает 
 | HTTPS с готовым сертификатом | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER` пусто | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml` |
 | HTTPS с автоматическим сертификатом (ACME) | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER=<имя резолвера из конфигурации Traefik>` | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml`, `docker-compose.traefik-acme.yml` |
 
-Метка с резолвером добавляется только в режиме ACME. Для HTTPS также поставьте `OCTANE_HTTPS=true` и `APP_URL=https://…`, чтобы Laravel строил ссылки со схемой https. Резолвер без `TRAEFIK_TLS_ENABLED=true` или значение `TRAEFIK_*_ENABLED`, отличное от `true` и `false`, скрипт не игнорирует: он останавливается с сообщением.
+Метка с резолвером добавляется только в режиме ACME. Значения в `.env.example` соответствуют первому HTTPS-режиму: `OCTANE_HTTPS=true`, `APP_URL=https://…` и `SESSION_SECURE_COOKIE=true` идут вместе с `TRAEFIK_TLS_ENABLED=true`. Для обычного HTTP поставьте `TRAEFIK_TLS_ENABLED=false`, `TRAEFIK_ENTRYPOINTS=web`, `OCTANE_HTTPS=false`, `SESSION_SECURE_COOKIE=false` и `APP_URL` с `http://`, иначе браузер выбросит Secure-cookie и каждый POST/DELETE упадёт с 419. `compose.sh --preflight` отклоняет обе противоречивые комбинации: TLS выключен при Secure-cookie и TLS включён при `APP_URL` с `http://`. Резолвер без `TRAEFIK_TLS_ENABLED=true` или значение `TRAEFIK_*_ENABLED`, отличное от `true` и `false`, скрипт не игнорирует: он останавливается с сообщением.
 
 Что проверено: `bash scripts/compose.sh production --preflight` собирает конфигурацию во всех режимах (Traefik выключен, HTTP, TLS, ACME, каждый с профилем `internal-dbs` и без него), а в режиме ACME метки объединяются в ожидаемый набор. Что не проверялось: выпуск сертификата и маршрутизация по TLS на настоящем Traefik с ACME. Работу за Traefik в режиме HTTP подтверждает smoke-тест выкатки (см. [Обновление и откат образов](#updating)).
 

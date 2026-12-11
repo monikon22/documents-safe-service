@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# Targets: base -> vendor -> assets -> app (production) -> dev (lint, analyse, tests)
+# Targets: base -> vendor -> assets -> app (production)
+#          base -> vendor-dev -> dev (lint, analyse, tests)
 #
 #   docker build --target app --build-arg APP_REVISION=$(git rev-parse HEAD) .
 #
@@ -55,6 +56,21 @@ COPY composer.json composer.lock ./
 RUN --mount=type=bind,from=composer-bin,source=/usr/bin/composer,target=/usr/bin/composer \
     --mount=type=cache,target=/composer-cache \
     composer install --no-dev --no-scripts --prefer-dist --optimize-autoloader \
+        --no-interaction --no-progress
+
+# ---------------------------------------------------------------------------
+# vendor-dev: all Composer dependencies, cached on the lock file alone. The
+# autoloader is generated in the dev stage, once the source is there.
+# ---------------------------------------------------------------------------
+FROM base AS vendor-dev
+
+ENV COMPOSER_ALLOW_SUPERUSER=1 \
+    COMPOSER_CACHE_DIR=/composer-cache
+
+COPY composer.json composer.lock ./
+RUN --mount=type=bind,from=composer-bin,source=/usr/bin/composer,target=/usr/bin/composer \
+    --mount=type=cache,target=/composer-cache \
+    composer install --no-scripts --no-autoloader --prefer-dist \
         --no-interaction --no-progress
 
 # ---------------------------------------------------------------------------
@@ -141,25 +157,50 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
 CMD ["sh", "-c", "exec php artisan octane:frankenphp --host=0.0.0.0 --port=8000 --admin-host=127.0.0.1 --admin-port=2019 --workers=${OCTANE_WORKERS:-4} --max-requests=${OCTANE_MAX_REQUESTS:-500} --caddyfile=/etc/frankenphp/Caddyfile --log-level=${CADDY_LOG_LEVEL:-INFO}"]
 
 # ---------------------------------------------------------------------------
-# dev: app plus dev dependencies and tests, for lint, analyse and phpunit
+# dev: the code of `app` plus dev dependencies and tests, for lint, analyse
+# and phpunit. It does not build on `app`: the dependency layer (vendor-dev)
+# depends on the lock file only, so a change to the code rebuilds just the
+# COPY and autoload layers below.
 # ---------------------------------------------------------------------------
-FROM app AS dev
+FROM base AS dev
 
-USER root
-ENV COMPOSER_ALLOW_SUPERUSER=1 \
-    COMPOSER_CACHE_DIR=/composer-cache
+ARG APP_REVISION=unknown
+ARG APP_VERSION=dev
+ENV APP_REVISION=${APP_REVISION} \
+    APP_VERSION=${APP_VERSION} \
+    COMPOSER_ALLOW_SUPERUSER=1
 
-RUN --mount=type=bind,from=composer-bin,source=/usr/bin/composer,target=/usr/bin/composer \
-    --mount=type=cache,target=/composer-cache \
-    composer install --prefer-dist --no-interaction --no-progress
-
+COPY --from=vendor-dev /app/vendor ./vendor
+COPY artisan composer.json composer.lock ./
+COPY bootstrap ./bootstrap
+COPY config ./config
+COPY database ./database
+# Sample files for the staging seeder; tests/Fixtures/files stays the single source.
+COPY tests/Fixtures/files/sample.pdf tests/Fixtures/files/sample.docx ./database/seeders/fixtures/
+COPY public ./public
+COPY resources ./resources
+COPY routes ./routes
+COPY app ./app
 COPY tests ./tests
 COPY phpunit.xml phpstan.neon pint.json ./
+
 # An empty .env keeps PHPUnit from reporting dotenv's suppressed "file not
 # found" notice as a warning in every test. Real configuration comes from the
 # container environment.
-RUN touch .env \
-    && chown -R app:app storage bootstrap/cache \
+RUN mkdir -p storage/app/private storage/logs storage/framework/cache/data \
+        storage/framework/sessions storage/framework/views storage/framework/testing \
+        bootstrap/cache \
+    && touch .env
+
+# Autoloader (with the test classes) and package discovery, as the dev
+# packages are installed.
+RUN --mount=type=bind,from=composer-bin,source=/usr/bin/composer,target=/usr/bin/composer \
+    composer dump-autoload --no-interaction
+
+RUN chown -R app:app storage bootstrap/cache \
     && chown app:app /app
 
+COPY --chmod=0755 docker/app/docker-entrypoint /usr/local/bin/docker-entrypoint
+
 USER app
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]

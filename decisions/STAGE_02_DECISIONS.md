@@ -1,0 +1,212 @@
+# Stage 02: Runtime infrastructure (draft)
+
+## Implemented functionality
+
+- **Dockerfile** with the targets `base`, `vendor`, `assets`, `app`, `dev` (plus a small `composer-bin` alias stage that only supplies the pinned `composer:2.11.2` binary).
+  - `base`: `dunglas/frankenphp:1.14.1-php8.6-trixie`, extensions `pdo_mysql pcntl sockets zip intl bcmath mbstring` (opcache is built in, no phpredis), `php.ini-production` plus `docker/app/php.ini` as `conf.d/zz-app.ini`, user and group `app` (1000), writable `/data` and `/config` for Caddy.
+  - `vendor`: `composer install --no-dev --no-scripts --prefer-dist --optimize-autoloader` from `composer.json` and `composer.lock` only, with a BuildKit cache mount.
+  - `assets`: `node:26.15.0-alpine`, `npm ci` (cache mount), then `vite build`.
+  - `app`: source, vendor, `public/build/manifest.json`; hashed files sit in `/app/build-assets/`; `composer dump-autoload --classmap-authoritative --no-dev` (Composer is bind-mounted for that step only, so it is not in the image); `storage`, `bootstrap/cache` and `public/build/assets` belong to `app`, the code stays root-owned; `USER app`; exec-form `ENTRYPOINT` and `CMD`; OCI labels `revision` and `version` from the build args `APP_REVISION` / `APP_VERSION`.
+  - `dev`: `app` plus `composer install` with dev packages, `tests/`, `phpunit.xml`, `phpstan.neon`, `pint.json`. Used by lint, static analysis and tests, no bind mount.
+- **`.dockerignore`** drops `.git`, every `.env*`, `vendor`, `node_modules`, `public/build`, `storage`, `bootstrap/cache/*.php`, `decisions`, scripts, compose files and so on. No env file can enter an image.
+- **`docker/app/`**: `Caddyfile`, `docker-entrypoint`, `start-http`, `php.ini`.
+- **`GET /health`** (`HealthController`, route name `health`): `{status, checks:{database, redis, storage}}`, 200 or 503. RabbitMQ is not checked. Failures are logged and never appear in the response. Database timeout `DB_CONNECT_TIMEOUT` (5 s) and Redis `timeout`/`read_write_timeout` (2 s / 5 s) were added to `config/database.php`.
+- **Compose**: `docker-compose.yml` (production stack), `docker-compose.staging.yml` (init, Mailpit, host ports, MySQL init script), `docker-compose.test.yml` (`tests` service).
+- **Env templates**: `.env.example` (production), `.env.staging` (ready to use), `scripts/ensure-app-key.sh`.
+- **Makefile and scripts**: `help, staging, staging-build, staging-deploy, staging-stop, staging-logs, staging-status, staging-migrate, staging-seed, test, test-unit, test-integration, lint, analyse, ci`, plus `staging-key` and `staging-destroy`. Helpers: `scripts/compose.sh`, `scripts/run-tests.sh`, `scripts/staging-urls.sh`, `scripts/lib.sh`, `scripts/ensure-app-key.sh`.
+- **Seeders**: `StagingSeeder` (no-op until the document schema exists); `DatabaseSeeder` calls it only when the environment is not `production`.
+- **Tests**: `tests/Feature/HealthEndpointTest.php` (200, and 503 for Redis, database and storage failures, no cookie set).
+
+## Decisions and rationale
+
+### HTTP server start: `frankenphp run`, not `octane:frankenphp` (deviation)
+
+The task asked for `php artisan octane:frankenphp --caddyfile=...`. The option does exist (`--caddyfile=`, together with `--workers`, `--max-requests`, `--log-level`), and the command works. It was dropped after a graceful-shutdown test:
+
+- The command is a PHP wrapper. On SIGTERM `handleSignal()` posts to Caddy's admin `/stop` and calls `exit(0)` straight away. With the wrapper as the main process the container ends before Caddy has drained.
+- Measured: a throttled 3 MB upload (`curl --limit-rate 500k`) with `docker stop` in the middle was reset (`curl` exit 55) and the container exited with 137.
+- The wrapper also drops everything the server writes to stdout, so the access log would be lost unless the `--log-level` option is given, and it keeps a polling PHP process around for nothing.
+- Octane downloads a binary only if `frankenphp` is not on `PATH`; here it is, so that was never an issue.
+
+`docker/app/start-http` therefore execs `frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile` and exports the same variables Octane would (`APP_BASE_PATH`, `APP_PUBLIC_PATH`, `LARAVEL_OCTANE=1`, `MAX_REQUESTS`, `REQUEST_MAX_EXECUTION_TIME`, the worker `num` directive). The Caddyfile is Octane's stub with our changes. `public/frankenphp-worker.php` is copied from Octane's stub at build time. The Octane worker, listeners and `max_requests` config are used as before.
+
+Result with the new start: the same upload finished (`http=404` after 5.9 s, because there is no such route yet) while `docker compose stop app` was running; the container exited 0 after 4.6 s. `octane:reload` and `octane:status` do not work (there is no state file); a rollout replaces containers, so they are not needed.
+
+### Stop signal and grace periods
+
+`STOPSIGNAL SIGTERM`. FrankenPHP is the main process; on SIGTERM Caddy logs "shutting down apps", stops accepting connections and waits up to `grace_period 25s` for running requests. `stop_grace_period: 35s` for `app` leaves 10 s slack. `queue-worker` gets 70 s (job timeout 60 s), `scheduler` 20 s. `init: true` (tini) is set for all PHP services so SIGTERM reaches the process in a defined way, and `schedule:work` does not hang until SIGKILL.
+
+Note: on this Docker Desktop the plain `docker stop` default turned out to be 1 s for the containers created by `docker run`, so a graceful test must go through Compose (it applies `stop_grace_period`) or `docker stop -t 30`.
+
+### Caddyfile
+
+- `auto_https off`, plain HTTP on `:8000`, `admin off` (no admin API; nothing needs it).
+- Timeouts: `read_header 10s`, `read_body 2m`, `write 2m`, `idle 2m` (above Traefik's 90 s idle timeout).
+- `request_body max_size {$CADDY_MAX_BODY_SIZE}`; larger bodies get 413 before PHP sees them.
+- `encode zstd gzip`.
+- Static files come straight from `public/` through `php_server`; everything else goes to the worker script.
+- Denied with 404: any path segment starting with a dot (except `/.well-known/`), and any `*.php` path (`/index.php`, `/frankenphp-worker.php`, `/x.php/y`). Only `public/` is the root, so `composer.json`, `.env`, `vendor` and friends do not exist as URLs at all.
+- `/build/assets/*` gets `Cache-Control: public, max-age=31536000, immutable` only when the file exists (`file` matcher). During a rollout a missing hashed file answers 404 with `no-cache, private`, so a 404 is never cached as immutable. Laravel responses keep their own `no-cache, private`.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
+- JSON access log on stdout (`/up` and `/health` are skipped), server and PHP messages as JSON on stderr, level `CADDY_LOG_LEVEL` (default INFO). Every line of `docker compose logs` is JSON.
+- `grace_period 25s`.
+
+### Upload limits
+
+`UPLOAD_MAX_BYTES` stays the only setting. The entrypoint derives and exports:
+
+| Variable | Value | Note |
+|---|---|---|
+| `PHP_UPLOAD_MAX_FILESIZE` | bytes + 1 MiB | |
+| `PHP_POST_MAX_SIZE` | bytes + 2 MiB | |
+| `CADDY_MAX_BODY_SIZE` | bytes + 2 MiB | |
+
+`php.ini` uses `${PHP_UPLOAD_MAX_FILESIZE:-11534336}` and `${PHP_POST_MAX_SIZE:-12582912}`; the fallbacks cover processes that skip the entrypoint (`docker compose exec`, build steps). Deviation from the literal task text: PHP gets 1 MiB of headroom instead of exactly the limit, so a file just over the limit reaches Laravel and gets the normal validation message instead of PHP's bare "failed to upload". Anything beyond +2 MiB is stopped by Caddy with 413. The entrypoint rejects a non-numeric or zero `UPLOAD_MAX_BYTES` (exit 64).
+
+### Asset sync (plan 3.9)
+
+The image keeps the hashed files in `/app/build-assets/` and `public/build/manifest.json` inside the image. `static-assets` is mounted on `public/build/assets` for `app` only. With `ASSET_SYNC=true` (set only on `app`) the entrypoint, under `flock`:
+
+1. records the image manifest as `.manifests/<APP_REVISION>-<first 12 hex of the manifest sha256>.json` (written first through a temporary name, `touch`ed when it already exists);
+2. copies each asset that is not yet in the volume, through a temporary name and `mv` (no overwrite, never a half-written file);
+3. keeps the newest `ASSET_RETAIN_RELEASES` manifests (by mtime) plus the current one, deletes older manifests, then deletes every top-level asset file no kept manifest references. If the kept manifests reference nothing (parse problem, empty build) it skips pruning.
+
+Deviation: the manifest key contains a digest of the manifest. With the git revision alone, a rebuild of the same (dirty) revision with different assets would overwrite the record of the old build and the old files would be pruned; the asset-transition check below depends on this. Manifest paths are read with `grep -o '"assets/[^"]*"'`, which covers `file`, `css` and `assets` entries and needs no `jq`. A shell loop with a test replaces `cp -n`: its exit status for skipped files differs between coreutils versions. Dotfiles (`.manifests`, `.sync.lock`) are not served (404).
+
+### Image details worth knowing
+
+- `setcap -r /usr/local/bin/frankenphp`: the binary ships with `CAP_NET_BIND_SERVICE`; with `cap_drop: ALL` the kernel refuses to exec it ("Operation not permitted"). We bind 8000, so the capability is not needed.
+- `HEALTHCHECK NONE`: the base image probes Caddy's admin API, which is off here; scheduler and worker would otherwise be unhealthy and `up --wait` would fail. Only `app` has a health check (in Compose).
+- No `config:cache` at build time: it would bake build-time defaults into the image.
+- The `dev` image gets an empty `.env` and a writable `/app` so PHPUnit does not report dotenv's suppressed "file not found" as a warning in every test and can write its result cache.
+- `public/storage` does not exist, so `/storage/...` is not a static path. Today Laravel answers `/storage/app/private/probe` with 403 (the skeleton's `serve => true` route of the local disk); see limitations.
+
+### Compose and env
+
+- **Env mechanism.** One file feeds both Compose interpolation (`--env-file`) and the containers (`env_file: path: ${APP_ENV_FILE:-.env}`). `.env.staging` contains `APP_ENV_FILE=.env.staging` and `APP_ENV_FILE_LOCAL=.env.staging.local`, so the documented plain `docker compose --env-file .env.staging ...` works. `scripts/compose.sh` also exports both variables (shell wins over file) and adds the companion file as a second `--env-file`. Both `env_file` entries are `required: false` so `config -q` works on a fresh checkout (a first version with a required file failed there); `compose.sh` is where a missing env file is reported. Env templates contain no `${...}` and no `$`, because Compose would interpolate them.
+- **APP_KEY.** Staging: `ensure-app-key.sh .env.staging` writes `APP_KEY=base64:...` into `.env.staging.local` (umask 077, ignored by `.env.*.local`). Production: fills an empty `APP_KEY=` line in `.env` in place (temporary file and `mv`). It looks in both files first and never replaces a key; it never prints the key (`openssl rand -base64 32`). `.env.local` is also ignored now.
+- **`APP_REVISION` / `APP_VERSION`** are build args from the shell (`compose.sh` fills the revision with `git describe --always --dirty`), not env-file entries: an env-file entry would be passed into the container and override the revision baked into the image.
+- **Production env check.** `compose.sh production` fails on missing `.env` and on any variable still containing `CHANGE_ME` (names only, no values).
+- **Hardening.** `cap_drop: [ALL]`, `no-new-privileges`, `init: true`, json-file logs with rotation (10 MB x 5) for all PHP services, RabbitMQ, MySQL, Redis, Mailpit.
+- **MySQL.** `mysql:9.7.4`, `utf8mb4` / `utf8mb4_0900_ai_ci` (also `DB_COLLATION` for Laravel). Health check logs in over TCP (`-h 127.0.0.1`) as the application user and runs `SELECT 1`; the temporary server used for init scripts has networking off, so `init` cannot race it.
+- **Redis.** `redis:8.12.2-alpine`, `--appendonly yes`, password from the environment (the container refuses to start with an empty one). Health check `REDISCLI_AUTH=... redis-cli ping | grep -q PONG` (`redis-cli` exits 0 on NOAUTH).
+- **RabbitMQ.** Fixed `hostname: rabbitmq` (node data is keyed by hostname), `check_running` health check, UI published only in staging on `127.0.0.1`.
+- **depends_on** on `mysql` / `redis` uses `required: false`; checked with and without the profile.
+- **Queue worker.** Consuming a missing queue fails (`NOT_FOUND - no queue 'notifications'`, observed). The command therefore runs `rabbitmq:queue-declare "$RABBITMQ_QUEUE" rabbitmq` (idempotent: "Queue already exists" is only a warning) before `rabbitmq:consume`. Stage 04 owns the real declaration (dead-letter queue).
+- **`init`.** Waits for a healthy MySQL, runs `migrate --force` then `db:seed --class=StagingSeeder --force`. `app`, `scheduler`, `queue-worker` depend on `service_completed_successfully`. `up -d --wait` handles an exited one-shot service fine for the whole stack; it fails (`init exited (0)`) when `init` is the only service named, so `make staging-deploy` does not use that form.
+- **Tests container.** `tests` (profile `tests`, image `documents-safe-dev:local`) loads the staging env and overrides: `APP_ENV=testing`, `DB_CONNECTION=mysql`, `DB_DATABASE=documents_test`, `REDIS_DB=15`, `REDIS_CACHE_DB=15`, `CACHE_STORE=array`, `SESSION_DRIVER=array`, `QUEUE_CONNECTION=sync`, `MAIL_MAILER=array`, `TESTING_ENDPOINTS_ENABLED=false` (phpunit's env defaults use `force="false"`, so these win; the endpoints override keeps Stage 01's `ConfigurationTest` valid). `lint`, `analyse` and `test-unit` use `run --no-deps`; `test-integration` starts MySQL, Redis and RabbitMQ and repeats the `documents_test` creation and grant idempotently (the init script only runs for a new `mysql-data` volume). The grant uses `DB_USERNAME` from the env file.
+- **`make staging-deploy`** rebuilds and recreates every container (`up -d --wait --force-recreate`); volumes stay. In practice `make staging` already recreates `app` and `init` on each run, because every build produces a new image manifest; `init` therefore runs migrations and the (idempotent) seeder again each time.
+- **`make staging-stop`** is `down` (volumes kept); `staging-destroy` adds `-v`.
+
+### Octane hygiene
+
+- `app/` holds only the framework skeleton (`AppServiceProvider` is empty); no singletons, static properties or request state. The only request-adjacent code, `HealthController`, is stateless.
+- `config/octane.php` was not touched: `Octane::prepareApplicationForNextOperation()` / `prepareApplicationForNextRequest()` listeners, flush listeners and `max_requests` are as Stage 01 left them. Database and Redis connections are not held across a broken link: while MySQL and Redis were stopped and started again, the long-running worker answered `/health` 503 and then 200 again without a restart (see validation).
+- Worker settings: `OCTANE_WORKERS` (default 4 in `.env.example`, 2 in `.env.staging`, `auto` allowed) becomes the `num` directive of the Caddy `worker` block; `OCTANE_MAX_REQUESTS` (500) is `MAX_REQUESTS` for the worker script, which exits after that many requests and is restarted by FrankenPHP. `OCTANE_MAX_EXECUTION_TIME` (default 30) maps to `REQUEST_MAX_EXECUTION_TIME`. Each worker holds a booted copy of the application (not measured here; `.env.example` assumes roughly 50-100 MB), so size `OCTANE_WORKERS` to the memory available.
+
+## Modified components
+
+New: `Dockerfile`, `.dockerignore`, `docker/app/{Caddyfile,docker-entrypoint,start-http,php.ini}`, `docker/mysql/init/01-test-database.sql`, `docker-compose.yml`, `docker-compose.staging.yml`, `docker-compose.test.yml`, `.env.staging`, `Makefile`, `scripts/{compose,ensure-app-key,lib,run-tests,staging-urls}.sh`, `app/Http/Controllers/HealthController.php`, `database/seeders/StagingSeeder.php`, `tests/Feature/HealthEndpointTest.php`.
+Changed: `.env.example` (rewritten), `.gitignore` (`.env.local`), `bootstrap/app.php` (`/health` route), `config/database.php` (timeouts), `database/seeders/DatabaseSeeder.php`.
+
+## Validation
+
+Environment: Windows host, Docker Desktop 29.4.3, Compose v5.1.4, GNU Make 4.3 in WSL Debian. `make` runs as `wsl -d Debian -- bash -lc 'cd "/mnt/d/Projects/Intellij Idea/documents-safe-service" && make <target>'`.
+
+### Compose configuration (clean `git worktree` of the committed tree, no `.env`)
+
+```
+docker compose --env-file .env.example -f docker-compose.yml config -q                                  -> exit 0
+COMPOSE_PROFILES=internal-dbs docker compose --env-file .env.example -f docker-compose.yml config -q   -> exit 0
+docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml config -q    -> exit 0
+docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.test.yml config -q -> exit 0
+```
+Services: default `app queue-worker rabbitmq scheduler`; with `internal-dbs` plus `mysql redis`; staging adds `init mailpit`. Exactly one service has `build:`; production `app` has no `ports` and no `container_name`. `make staging-build` without `.env.staging` stops with a clear message. `scripts/compose.sh production config -q` stops on a missing `.env` and on `CHANGE_ME` placeholders (names only).
+
+### `make staging` from a clean state
+
+```
+bash scripts/compose.sh staging down -v --remove-orphans      # volumes removed
+make staging                                                  # exit 0
+```
+Build output contains one `Image documents-safe-app:staging Building` / `Built`. `init` started once and exited 0; app, mysql, redis, rabbitmq, mailpit healthy, scheduler and queue-worker running. Printed: `Application: http://127.0.0.1:8080`, `Mailpit UI: http://127.0.0.1:8025`, `RabbitMQ UI: http://127.0.0.1:15672`. MySQL has `documents` and `documents_test`, and the user has grants on both.
+
+### HTTP checks (staging stack, from WSL)
+
+| Request | Result |
+|---|---|
+| `GET /` | 200, `Cache-Control: no-cache, private`, `Server: FrankenPHP Caddy` |
+| `GET /up` | 200 |
+| `GET /health` | 200, `{"status":"ok","checks":{"database":"ok","redis":"ok","storage":"ok"}}`, `Cache-Control: no-store, private`, no cookie |
+| `GET /build/assets/app-*.js` with `Accept-Encoding: gzip` | 200, `Cache-Control: public, max-age=31536000, immutable`, `Content-Encoding: gzip` (159365 -> 53359 bytes) |
+| `GET /build/assets/nope.js` | 404, `no-cache, private` |
+| `/.env`, `/composer.json`, `/.git/config`, `/vendor/autoload.php`, `/index.php`, `/frankenphp-worker.php`, `/build/assets/.manifests/x.json` | 404 |
+| `--path-as-is` `/../.env`, `/%2e%2e/.env`, `/..%2f.env`, `/build/../../.env`, `/../composer.json`, `/build/%2e%2e/%2e%2e/composer.json` | 404 |
+| `/storage/app/private/probe` | 403 (Laravel's local-disk route, no file served) |
+| process list in `app` | PID 1 `docker-init`, PID 7 `frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile`; user `app` (1000) |
+
+### Upload limits
+
+`docker compose exec app /usr/local/bin/docker-entrypoint php -i | grep -E '^(upload_max_filesize|post_max_size)'` -> `post_max_size => 12582912`, `upload_max_filesize => 11534336` (for `UPLOAD_MAX_BYTES=10485760`). The same variables are in the environment of the `frankenphp` process (`/proc/7/environ`, including `CADDY_MAX_BODY_SIZE=12582912`). Multipart requests: 1 KB -> 404 (no route yet, reached Laravel), 11 MB -> 404 (reached Laravel), 14 MB -> 413 from Caddy; a chunked 14 MB body -> 413. `/health` answered 200 right after, so the worker was not affected.
+
+### Health with failing dependencies
+
+`compose stop redis` -> `/health` 503 `{"status":"unavailable","checks":{"database":"ok","redis":"fail","storage":"ok"}}`, `/up` still 200; `compose start redis` -> 200 again (about 8 s). `compose stop mysql` -> 503 with `database: fail`; after `start` -> 200. The worker was not restarted. The log has `Health check failed.` entries with the exception; the response contains no host names or messages.
+
+### Graceful stop
+
+3 MB multipart upload throttled to 500 KB/s, `docker compose ... stop app` after 2 s: the upload completed (`http=404`, 5.9 s), `app` exited 0 after 4.6 s. The same test through Octane's wrapper: upload reset, exit 137 (see decisions).
+
+### Asset transition
+
+1. `echo '.asset-transition-probe { color: #123456; }' >> resources/css/app.css` (not committed), `make staging-deploy`.
+2. Volume listing: `app-BbRluUcX.css`, `app-BcdKmxTy.css`, `app-DgNAE5od.js`; manifests `a3c9c9c9b912-dirty-bd58f8346bb4.json` and `...-70ed4cdc4609.json` (same git revision, different content). `public/build/manifest.json` of the new container references only the new CSS; both CSS files returned 200 with the immutable header; the page links the new one.
+3. Prune: `docker-entrypoint` run with `ASSET_RETAIN_RELEASES=1` kept only the current CSS/JS and manifest (`pruned=1`); a restart of `app` with a populated volume worked (no `cp -n` exit-status problem).
+4. CSS restored (`git status` clean for `resources/`), `make staging-deploy` again: old and new files present, `/health` 200.
+
+### Storage persistence
+
+`exec app sh -c 'echo x > storage/app/private/probe'`, `up -d --force-recreate --wait app`, file still there with content `x`; then removed.
+
+### Make targets
+
+```
+make lint              -> pint PASS, 35 files, exit 0
+make analyse           -> phpstan [OK] No errors, exit 0
+make test-unit         -> 1 passed, exit 0
+make test-integration  -> 12 passed (51 assertions), exit 0   (Feature + Integration on MySQL documents_test)
+make ci                -> exit 0
+make staging-migrate   -> "Nothing to migrate." ; make staging-seed -> StagingSeeder DONE
+make help              -> lists all targets
+```
+First `make lint` failed on `fully_qualified_strict_types` (fixed); first `test-integration` failed on two Stage 01 assertions that the test container's env had changed (`RABBITMQ_QUEUE`, `TESTING_ENDPOINTS_ENABLED`); the `RABBITMQ_QUEUE` override was removed and the endpoint flag is forced to false in the `tests` service.
+
+`make staging-stop` was run at the end; volumes remain.
+
+## Commits
+
+| Hash | Subject |
+|---|---|
+| `177625b` | build(docker): add multi-stage Dockerfile for FrankenPHP app |
+| `1b47cf9` | feat(health): add readiness endpoint |
+| `916469b` | feat(seed): add staging seeder stub |
+| `b191354` | build(compose): add production stack with internal-dbs profile |
+| `5d72f9f` | build(compose): add staging and test overlays |
+| `1244810` | chore(env): add production and staging env templates |
+| `a97ad82` | build(make): add staging and test targets |
+| `297a6e4` | build(compose): make env_file optional so config validates on a fresh checkout |
+| next commit | docs(stage-02): add stage decisions draft |
+
+## Known limitations
+
+- `octane:frankenphp` is not the start command (reasons above). `octane:reload`/`octane:status` are unavailable.
+- Production targets (`make production*`), Traefik overlays, `docker rollout`, drain hook and smoke test are Stage 07. The healthcheck already honours `/tmp/drain`; `stop_grace_period` and Caddy `grace_period` are set, but not yet exercised through a rollout. A `production` Compose project was only validated (`config -q`), never started.
+- The whole env file goes into every application container, so `MYSQL_ROOT_PASSWORD` is visible in `app`, `scheduler`, `queue-worker`. With an external database it is unused and can stay empty.
+- Env files must not contain `$` and `${...}` (Compose interpolates them); passwords with `$` need `$$`.
+- `.env.staging` grants `documents_test` to the account named `documents` in `01-test-database.sql`; `run-tests.sh` repeats the grant for the configured `DB_USERNAME`.
+- `docker compose exec app php ...` bypasses the entrypoint: php.ini falls back to the 11 MiB / 12 MiB defaults (equal to the default `UPLOAD_MAX_BYTES`), and `php -i` for other limits has to be run through `/usr/local/bin/docker-entrypoint`.
+- Stage 03 should set `serve => false` on the skeleton `local` disk (`/storage/{path}` currently gives 403, not 404) and drop the unused skeleton tables; the `users`/`cache`/`jobs` migrations still run in `init`.
+- The `rabbitmq` UI and Mailpit are published on `127.0.0.1` only in staging. Mailpit health uses `/mailpit readyz`.
+- The health tests write three JSON error lines to stderr (logging of the simulated failures); they pass and do not affect the exit code.
+- `make` runs in WSL or Linux. Stage 08 CI uses ubuntu runners (GNU make, bash, `docker compose` v2); the scripts use only bash and coreutils. Not yet run on a GitHub runner.
+- E2E (`e2e` service, `test-e2e*` targets) belongs to Stage 06.

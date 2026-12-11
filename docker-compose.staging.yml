@@ -1,0 +1,77 @@
+# Staging overlay: a self-contained stack on top of docker-compose.yml.
+#
+#   docker compose --env-file .env.staging --env-file .env.staging.local \
+#     -p documents-safe-staging -f docker-compose.yml -f docker-compose.staging.yml up -d --build
+#
+# .env.staging sets COMPOSE_PROFILES=internal-dbs, which starts mysql and redis.
+# Everything is reachable on 127.0.0.1 only.
+
+services:
+  app:
+    ports:
+      - "127.0.0.1:${STAGING_HTTP_PORT:-8080}:8000"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  scheduler:
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  queue-worker:
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  # One-shot: runs migrations and the idempotent staging seeder once per
+  # start, before the application services come up. Never migrate:fresh.
+  init:
+    image: ${APP_IMAGE:?APP_IMAGE is not set}:${IMAGE_TAG:?IMAGE_TAG is not set}
+    env_file:
+      - path: ${APP_ENV_FILE:-.env}
+        required: true
+      - path: ${APP_ENV_FILE_LOCAL:-.env.local}
+        required: false
+    restart: "no"
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - sh
+      - -c
+      - php artisan migrate --force && php artisan db:seed --class=StagingSeeder --force
+    depends_on:
+      mysql:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  mysql:
+    volumes:
+      # Creates the documents_test database used by the test runner.
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
+
+  mailpit:
+    image: axllent/mailpit:v1.35.0
+    restart: unless-stopped
+    ports:
+      # Web UI and REST API. SMTP (1025) stays inside the stack.
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

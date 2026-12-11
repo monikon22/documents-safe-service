@@ -1,0 +1,49 @@
+# Test runner overlay. Always used together with the staging files:
+#
+#   docker compose --env-file .env.staging -p documents-safe-staging \
+#     -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.test.yml \
+#     run --rm tests php artisan test --testsuite=Unit
+#
+# `tests` is built from the dev target, with the code and dev dependencies
+# baked in (no bind mount), and talks to the staging MySQL, Redis and RabbitMQ
+# but to its own database and Redis database, never to staging data.
+
+services:
+  tests:
+    profiles: ["tests"]
+    build:
+      context: .
+      target: dev
+      args:
+        APP_REVISION: ${APP_REVISION:-unknown}
+        APP_VERSION: ${APP_VERSION:-dev}
+    image: documents-safe-dev:local
+    env_file:
+      - path: ${APP_ENV_FILE:-.env}
+        required: true
+      - path: ${APP_ENV_FILE_LOCAL:-.env.local}
+        required: false
+    environment:
+      APP_ENV: testing
+      DB_CONNECTION: mysql
+      DB_DATABASE: documents_test
+      REDIS_DB: "15"
+      REDIS_CACHE_DB: "15"
+      # Tests turn the staging-only routes on themselves when they need them.
+      TESTING_ENDPOINTS_ENABLED: "false"
+      # phpunit.xml only supplies defaults (force="false"), so these win.
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+    command: ["php", "artisan", "test"]
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy

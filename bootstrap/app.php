@@ -18,6 +18,12 @@ return Application::configure(basePath: dirname(__DIR__))
             // no session, cookies or CSRF, so a Redis outage shows up as a
             // 503 here instead of an error from the session middleware.
             Route::get('/health', HealthController::class)->name('health');
+
+            // Staging/test helpers: never registered in production, whatever
+            // the flag says. Outside the web group on purpose (see the file).
+            if (config('documents.testing_endpoints') && ! app()->environment('production')) {
+                Route::group([], base_path('routes/testing.php'));
+            }
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {

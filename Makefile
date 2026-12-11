@@ -24,12 +24,13 @@ endif
 export STAGING_ENV_FILE PROD_ENV_FILE STAGING_PROJECT PROD_PROJECT
 
 STAGING = bash scripts/compose.sh staging
+PRODUCTION = bash scripts/compose.sh production
 # Optional service name for logs: make staging-logs SERVICE=queue-worker
 SERVICE ?=
 
 .PHONY: help
 help: ## Show this help
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 ##@ Staging
 
@@ -76,6 +77,54 @@ staging-migrate: staging-key ## Run database migrations in staging
 .PHONY: staging-seed
 staging-seed: staging-key ## Run the (idempotent) staging seeder
 	$(STAGING) run --rm -T init php artisan db:seed --class=StagingSeeder --force
+
+##@ Production
+
+.PHONY: install-rollout
+install-rollout: ## Install the pinned docker-rollout plugin (checksum verified)
+	bash scripts/install-docker-rollout.sh
+
+.PHONY: production-key
+production-key: ## Fill an empty APP_KEY in the production env file (never overwritten)
+	@bash scripts/ensure-app-key.sh '$(PROD_ENV_FILE)'
+
+.PHONY: production
+production: production-key ## First start: validate, pull, start infra, migrate, start the stack
+	bash scripts/deploy.sh
+
+.PHONY: production-deploy
+production-deploy: ## Zero-downtime release (TAG=<release tag or commit SHA>)
+	@test -n '$(or $(TAG),$(IMAGE_TAG))' || { echo "production-deploy: TAG=<release tag> is required" >&2; exit 2; }
+	bash scripts/deploy.sh '$(or $(TAG),$(IMAGE_TAG))'
+
+.PHONY: production-rollback
+production-rollback: ## Roll back to a published release (TAG=<tag>); the database is not rolled back
+	@test -n '$(TAG)' || { echo "production-rollback: TAG=<release tag or commit SHA> is required" >&2; exit 2; }
+	bash scripts/rollback.sh '$(TAG)'
+
+.PHONY: production-pull
+production-pull: ## Pull the application image (TAG=<tag>, default: the deployed release)
+	$(if $(TAG),IMAGE_TAG='$(TAG)' )$(PRODUCTION) pull app
+
+.PHONY: production-stop
+production-stop: ## Stop and remove production containers (volumes are kept)
+	$(PRODUCTION) down --remove-orphans
+
+.PHONY: production-logs
+production-logs: ## Follow production logs (SERVICE=app for one service)
+	$(PRODUCTION) logs --follow --tail=100 $(SERVICE)
+
+.PHONY: production-status
+production-status: ## Show production services and their health
+	$(PRODUCTION) ps --all
+
+.PHONY: production-migrate
+production-migrate: ## Run database migrations in production (never seeders)
+	$(PRODUCTION) run --rm -T -e ASSET_SYNC=false app php artisan migrate --force
+
+.PHONY: smoke-rollout
+smoke-rollout: ## Rollout under continuous traffic with a local Traefik (needs Docker, ~10 min)
+	bash scripts/smoke-rollout.sh
 
 ##@ Quality
 

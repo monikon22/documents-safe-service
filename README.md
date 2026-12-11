@@ -35,8 +35,6 @@ Contents:
 25. [Troubleshooting](#troubleshooting)
 26. [Known limitations and trade-offs](#limitations)
 
-Blocks between `<!-- SYNC: stage-NN -->` and `<!-- /SYNC -->` comments describe parts that were not implemented yet when this text was written. They follow the contracts in `decisions/IMPLEMENTATION_PLAN.md` and must be checked against the code before a release.
-
 <a id="purpose"></a>
 ## Purpose
 
@@ -76,7 +74,7 @@ The project was built with AI agents: Claude Opus 5.5 orchestrated and reviewed,
 | jQuery | 4.1.0 | AJAX and page behavior |
 | Playwright | 1.66.0 | E2E tests |
 | Node.js | 26.15.0 | image build stage only |
-| PHPUnit, Larastan, Pint | PHPUnit 12.5, Larastan 3.16, Pint 1.32 | tests, static analysis (level 6), code style |
+| PHPUnit, Paratest, Larastan, Pint | PHPUnit 13.5, Paratest 7.31, Larastan 3.16, Pint 1.32 | tests, static analysis (level 6), code style |
 
 Why predis and not phpredis: the phpredis extension does not compile on PHP 8.6 (a build error in `redis_cluster.c`), so every env template sets `REDIS_CLIENT=predis`. Predis is written in PHP and is usually a little slower, which does not matter for this project.
 
@@ -86,10 +84,6 @@ The frontend uses Bootstrap and jQuery, with no Vue, React or Livewire. There ar
 ## Architecture
 
 All PHP services run from one image. FrankenPHP is the only HTTP server: it serves files from `public/` and passes everything else to an Octane worker. There is no Nginx or PHP-FPM.
-
-<!-- SYNC: stage-04 -->
-
-The diagram shows both Traefik (stage 07) and the outbox relay (stage 04).
 
 ```mermaid
 flowchart LR
@@ -105,11 +99,10 @@ flowchart LR
     sched -- "outbox:relay" --> rmq["RabbitMQ"]
     rmq --> worker["queue-worker"]
     worker --> mysql
-    worker --> files
     worker --> smtp["SMTP or Mailpit"]
 ```
 
-<!-- /SYNC -->
+Traefik is not part of the stack: it runs separately, and `app` only labels itself for it (see [Traefik integration](#traefik)).
 
 <a id="services"></a>
 ## Docker services
@@ -117,8 +110,8 @@ flowchart LR
 | Service | Where | Responsibility |
 |---|---|---|
 | `app` | always | Octane on FrankenPHP: pages, JSON API, static files. Publishes hashed assets to a shared volume. The only service with `build:` |
-| `scheduler` | always | `php artisan schedule:work`: runs `documents:cleanup` every minute |
-| `queue-worker` | always | RabbitMQ consumer, sends the emails |
+| `scheduler` | always | `php artisan schedule:work`: runs `documents:cleanup` every minute and `outbox:relay` every 10 seconds |
+| `queue-worker` | always | `rabbitmq:consume`, sends the emails |
 | `rabbitmq` | always | the official `rabbitmq:4.4.1-management-alpine` image, data in a volume |
 | `mysql` | `internal-dbs` profile | `mysql:9.7.4`, utf8mb4 / `utf8mb4_0900_ai_ci` |
 | `redis` | `internal-dbs` profile | `redis:8.12.2-alpine`, AOF, password required |
@@ -126,7 +119,7 @@ flowchart LR
 | `mailpit` | staging | mail capture, web UI and API |
 | `tests` | `tests` profile, staging | container for lint, analysis and tests (the `dev` target, no bind mount) |
 
-`app`, `scheduler`, `queue-worker` and `init` run from one image. Only `app` has a `build:` section and the others use `${APP_IMAGE}:${IMAGE_TAG}`, so `docker compose build` builds it once. Containers run as the `app` user (UID 1000) with `cap_drop: ALL` and `no-new-privileges`. The MySQL, Redis and RabbitMQ ports are not published. In staging only the application, Mailpit and the RabbitMQ UI are exposed, all on `127.0.0.1`.
+`app`, `scheduler`, `queue-worker` and `init` run from one image. Only `app` has a `build:` section and the others use `${APP_IMAGE}:${IMAGE_TAG}`, so `docker compose build` builds it once. Containers run as the `app` user (UID 1000) with `cap_drop: ALL` and `no-new-privileges`. The MySQL, Redis and RabbitMQ ports are not published. In staging only the application, Mailpit and the RabbitMQ UI are exposed, all on `127.0.0.1`. The health checks of `scheduler` and `queue-worker` verify that the needed process is alive, and the `app` check calls `/health`.
 
 Dockerfile targets: `base` (FrankenPHP and extensions) → `vendor` (Composer without dev packages) → `assets` (Node, Vite build) → `app` (the production image, without Node or dev tooling). The `dev` target adds dev dependencies and tests. Dependency layers depend only on lock files, so editing code does not reinstall packages. No `.env` files or secrets enter the image (`.dockerignore`).
 
@@ -160,41 +153,35 @@ Deletion (one service for both manual and automatic deletion):
 
 MySQL cannot roll back the file system or the broker, so the order is: first the record of intent in the database, then the file, then, independently of the request, publication of the outbox event.
 
-<!-- SYNC: stage-03b -->
-
-One `documents:cleanup` run handles one batch of `CLEANUP_BATCH_SIZE` expired files (100 by default), then the same number of rows for retrying physical deletion. If more files expire per minute than that, the physical cleanup backlog grows. Stage 03b changes this to a loop over batches within a time budget shorter than the schedule interval.
-
-<!-- /SYNC -->
+One `documents:cleanup` run first handles one batch of rows that need another deletion attempt (`deleted_at IS NOT NULL AND purged_at IS NULL`), then takes expired files in batches of `CLEANUP_BATCH_SIZE` (100 by default) and keeps going until the expired files run out or the `CLEANUP_TIME_BUDGET_SECONDS` budget ends (45 seconds by default, shorter than the schedule interval). A budget of 0 gives one batch, and `--budget` overrides it for a manual run. Whatever did not fit into the budget waits for the next run.
 
 <a id="notifications"></a>
 ## RabbitMQ notifications
-
-<!-- SYNC: stage-04 -->
 
 The delete request knows nothing about RabbitMQ or SMTP. It only writes an event to the outbox, so an unavailable broker or mail server neither breaks deletion nor loses notifications.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Browser or cleanup command
+    participant C as Browser or the cleanup command
     participant A as app / DocumentDeletionService
     participant DB as MySQL
-    participant R as outbox relay (scheduler)
+    participant R as outbox:relay (scheduler)
     participant Q as RabbitMQ, notifications queue
-    participant W as queue-worker
+    participant W as queue-worker (rabbitmq:consume)
     participant M as Laravel Mail, Mailpit
 
     C->>A: DELETE /api/documents/:id or expiry
-    A->>DB: transaction: claim the document and insert the outbox row
+    A->>DB: transaction: claim the document and an outbox row
     A->>A: delete the file, set purged_at
     A-->>C: 204
     loop every 10 seconds
         R->>DB: select unpublished rows FOR UPDATE SKIP LOCKED
-        R->>Q: persistent message
+        R->>Q: persistent message (mandatory)
         Q-->>R: publisher confirm
         R->>DB: published_at
     end
-    alt broker unavailable or no confirm
+    alt broker down, nack, return or no confirm
         R->>DB: attempts + 1, next_attempt_at by backoff, last_error
     end
     Q->>W: message
@@ -202,25 +189,36 @@ sequenceDiagram
     W->>M: send the email
     W->>DB: record event_id
     W-->>Q: ack
-    alt job fails
+    alt the job fails
         W-->>Q: retry after 10, 30, 60, 120 s
-        Q->>Q: after 5 attempts to notifications.failed
+        Q->>Q: after 5 attempts into notifications.failed, a row in failed_jobs
     end
 ```
 
+How an event travels from deletion to the email:
+
+1. The event lands in `document_deletion_events` in the same transaction as the deletion mark. Either both records exist or neither does.
+2. The scheduler runs `outbox:relay` every 10 seconds. In one transaction it takes the due rows (`FOR UPDATE SKIP LOCKED`, at most `OUTBOX_BATCH_SIZE`), publishes each as a `SendDocumentDeletedNotification` job to the `notifications` queue and sets `published_at`. When no row is due, it does not touch the broker.
+3. Publisher confirms come from the `App\Queue\ConfirmingRabbitMQQueue` class: it puts the channel into confirm mode and publishes with the `mandatory` flag. A `nack`, a returned unroutable message and a missing confirm within `RABBITMQ_CONFIRM_TIMEOUT` (5 seconds) all count as a failed publish. Delayed retries go through the same path.
+4. When a publish fails, the batch stops at that row. Its `attempts` grows, and `next_attempt_at` moves by 5, 10, 20, 40, 80, 160 seconds and then by 300. The reason goes into `last_error`, and an `outbox.publish_failed` error goes to the log. The remaining rows wait for the next run. An event is never dropped, however many attempts it takes.
+5. `php artisan messaging:setup` creates the queues: durable `notifications.failed` and durable `notifications`, whose dead-letter target is `notifications.failed`. `queue-worker` runs the command before it starts, and the relay ensures the topology before its first publish. The queues are classic, not quorum: there is one broker, so replication would give nothing, and the retry and dead-letter design relies on dead-lettering. Messages are persistent.
+6. `queue-worker` runs `php artisan messaging:setup && exec php artisan rabbitmq:consume rabbitmq --queue=notifications --tries=5 --timeout=60 --max-time=3600 --sleep=1 --prefetch-count=1`. `--prefetch-count=1` keeps at most one unacknowledged message in the worker. Once an hour `--max-time` ends the process, Compose restarts it, and that bounds memory growth. On SIGTERM the worker finishes its current job, acknowledges it and exits with code 0.
+7. The job looks up `event_id` in `notification_deliveries`, sends the email through Laravel Mail (SMTP, timeout `MAIL_TIMEOUT`, 20 seconds by default) and records `event_id`. An event that was already handled is skipped and acknowledged.
+8. `SendDocumentDeletedNotification` makes up to 5 attempts with pauses of 10, 30, 60 and 120 seconds. After the fifth failure the message goes to `notifications.failed`, a row appears in `failed_jobs`, and the log gets a `notifications.failed` error with the event and document ids. A job that does not finish within 45 seconds fails at once and gets no retries, and the container restarts afterwards. An event with an unknown schema or without `event_id` is dead-lettered immediately, because retrying cannot repair it. An empty or invalid `NOTIFICATION_EMAIL` gives an explicit error and the same retries.
+
 What is guaranteed:
 
-- The event appears in `document_deletion_events` in the same transaction that marks the deletion. Either both exist or neither does.
-- `outbox:relay` publishes outbox events with publisher confirms and sets `published_at` only after the broker confirms. On failure `attempts` grows and `next_attempt_at` moves by capped exponential backoff. Publishing never gives up: failures are logged at the `error` level.
-- The `notifications` queue is durable, messages are persistent, and the consumer acknowledges them explicitly. A failed delivery is retried up to 5 times with pauses of 10, 30, 60 and 120 seconds, after which the message goes to the durable `notifications.failed` queue.
-- The consumer skips an event whose `event_id` is already in `notification_deliveries`.
-- On SIGTERM the worker finishes the current job and exits with code 0.
+- From the outbox to the broker, delivery is at least once. `published_at` is set after the broker confirms. If the relay dies between the confirm and the commit, the row is published again, and the consumer drops the duplicate by `event_id`.
+- From the broker to the email, it is also at least once. The message is acknowledged after the job returns, and the email is handed to SMTP before `event_id` is recorded. A crash between those steps, or two consumers taking the same duplicate at the same moment, can send the email twice. The system does not promise exactly one email.
+- Order is not guaranteed after retries, and it is not needed here.
+- The broker is down: uploads and deletes answer as usual, `/health` stays `ok` (RabbitMQ is not part of it), and events wait in the outbox and go out when the broker returns. Checked on staging: with RabbitMQ stopped, `DELETE` answered 204 in 31 ms, the relay logged `outbox.publish_failed` with a growing pause, and after the broker started again the email arrived.
+- The mail server is down: the job is retried on the schedule from item 8, then lands in `notifications.failed`.
 
-Delivery guarantee: at-least-once from the outbox to the email. If the worker crashes after sending the email but before writing to `notification_deliveries`, the event is delivered again and the email is sent twice. The system does not promise exactly one email. The recipient comes from `NOTIFICATION_EMAIL`, and an empty value causes an explicit error in the log.
+Checked on staging: the relay ticks every 10 seconds, including across the minute change; emails for a manual and an automatic deletion reached Mailpit in the same second; with `NOTIFICATION_EMAIL=not-an-address` in a real worker the attempts came at +10, +30, +60 and +120 seconds, and after the fifth the message was in `notifications.failed` with a row in `failed_jobs`. SIGTERM during a job lets the job finish and acknowledges it, and SIGKILL puts the message back in the queue.
 
-Tunable settings: `RABBITMQ_QUEUE`, `RABBITMQ_CONFIRM_TIMEOUT`, `OUTBOX_BATCH_SIZE`. In `docker-compose.yml` the consumer starts with `php artisan rabbitmq:consume rabbitmq --queue=notifications --tries=5 --timeout=60 --max-time=3600 --sleep=1`. The process exits by itself once an hour and Compose restarts it, which bounds memory growth.
+Parameters: `RABBITMQ_QUEUE`, `RABBITMQ_CONFIRM_TIMEOUT`, `RABBITMQ_HEARTBEAT`, `OUTBOX_BATCH_SIZE`, and also `RABBITMQ_CONNECTION_TIMEOUT` and `MAIL_TIMEOUT` (they are not in `.env.example`).
 
-<!-- /SYNC -->
+Known limitation. The `laravel-queue-rabbitmq` 15.0.2 library does not work with Laravel 13.46: its own consumer loop dies on the first message with `ArgumentCountError`, because Laravel 13 changed the Worker API and there is no newer library version. The consumer therefore runs `App\Queue\RabbitMQConsumer`, the same loop on the current API. The class replaces the `rabbitmq.consumer` binding in `AppServiceProvider`, and it should be deleted when the library catches up with Laravel.
 
 <a id="staging"></a>
 ## Staging installation
@@ -275,29 +273,29 @@ Stopping and cleaning up: `make staging-stop` removes the containers and keeps t
 <a id="production"></a>
 ## Production installation
 
-<!-- SYNC: stage-07 -->
+Production runs from the image published to GHCR, behind an already running external Traefik. There is no need to build the image on the server.
 
-Production runs from an image published to GHCR, behind an existing external Traefik. Nothing is built on the server.
-
-Requirements: Docker with Compose v2, the [`docker-rollout`](https://github.com/wowu/docker-rollout) plugin v0.14, an external Traefik with the Docker provider and a shared network, and MySQL and Redis (external or the `internal-dbs` profile).
+What you need: Docker with Compose v2, bash, GNU make, the [`docker-rollout`](https://github.com/wowu/docker-rollout) plugin v0.14, an external Traefik with the Docker provider and a shared network, and MySQL and Redis (external, or the `internal-dbs` profile).
 
 ```bash
 cp .env.example .env
-# fill in every CHANGE_ME value, set APP_IMAGE, IMAGE_TAG, APP_URL, TRAEFIK_* and NOTIFICATION_EMAIL
+# fill in the CHANGE_ME values: passwords, APP_URL, SMTP, NOTIFICATION_EMAIL, TRAEFIK_*
+# APP_IMAGE=ghcr.io/monikon22/documents-safe-service-app
+# IMAGE_TAG=sha-<full commit SHA> or a release number without v, for example 1.2.3
 make install-rollout
 make production
 ```
 
-`make production` validates `.env` and the Compose configuration, fills an empty `APP_KEY` in place, and starts the missing infrastructure and the application. The production `app` service publishes no ports and has no fixed `container_name`, which `docker rollout` requires. Migrations are a separate step (`make production-migrate`), and the seeder never runs in production.
+In `.env.example`, `APP_IMAGE` holds the placeholder `ghcr.io/OWNER/documents-safe-app`. For the images of this repository set `ghcr.io/monikon22/documents-safe-service-app`.
 
-Pin the image with an immutable tag (a release or a commit SHA), not `latest`. The rollout and rollback procedure is in [Updating and rolling back images](#updating).
+`make install-rollout` downloads `docker-rollout` v0.14 from the pinned address and checks its SHA-256, and running it again changes nothing. `make production` fills an empty `APP_KEY` (an existing one is never overwritten) and runs `scripts/deploy.sh`. The first start takes the same path as a normal rollout: `docker rollout` simply starts the service when no containers exist yet. The script pulls the image, checks its labels, starts the infrastructure, runs migrations once and starts the application (the steps are described in [Updating and rolling back images](#updating)). To run migrations by hand, use `make production-migrate`; the seeder never runs in production. The production `app` service publishes no ports and has no fixed `container_name`, which `docker rollout` requires.
 
-<!-- /SYNC -->
+Pin the image with an immutable tag, not `latest`: the script rejects `latest`. Check the state with `make production-status` and `make production-logs SERVICE=app`.
 
 <a id="make-targets"></a>
 ## Make targets
 
-`make help` prints the list with descriptions. Variables you can override: `STAGING_ENV_FILE`, `PROD_ENV_FILE`, `STAGING_PROJECT`, `PROD_PROJECT`, `IMAGE_TAG`, `TEST_IMAGE` and `SERVICE` (for logs). Example: `make staging-logs SERVICE=queue-worker`.
+`make help` prints the list with descriptions. Variables you can override: `STAGING_ENV_FILE`, `PROD_ENV_FILE`, `STAGING_PROJECT`, `PROD_PROJECT`, `IMAGE_TAG`, `TAG`, `TEST_IMAGE`, `TEST_PROCESSES`, `E2E_SCOPE`, `LOG_DIR` and `SERVICE` (for logs). Example: `make staging-logs SERVICE=queue-worker`.
 
 | Target | What it does |
 |---|---|
@@ -312,41 +310,31 @@ Pin the image with an immutable tag (a release or a commit SHA), not `latest`. T
 | `make staging-status` | shows services and their state |
 | `make staging-migrate` | runs migrations |
 | `make staging-seed` | runs the idempotent `StagingSeeder` |
-| `make test-image` | builds the test image (the `dev` target) |
-| `make test-unit` | unit tests |
-| `make test-integration` | Feature and Integration tests against MySQL (`documents_test`) |
-| `make test` | image build, unit and integration |
-| `make lint` | `pint --test` |
-| `make analyse` | PHPStan (Larastan) |
-| `make ci` | local CI: lint, analyse, unit, integration |
-
-<!-- SYNC: stage-06 -->
-
-| Target | What it does |
-|---|---|
-| `make test-e2e` | the full Playwright suite in a container on the staging network |
-| `make test-e2e-affected` | only the specs affected by the changes (see [affected E2E test selection](#e2e-affected)) |
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-07 -->
-
-| Target | What it does |
-|---|---|
-| `make production` | prepares and starts production |
-| `make production-deploy` | zero-downtime release of a new version (`docker rollout`) |
-| `make production-rollback TAG=<tag>` | rolls back to a published tag or SHA |
-| `make production-pull` | pulls images from GHCR |
-| `make production-stop` | stops production |
+| `make staging-verify` | checks migrations, seed rows and readiness of the running stack |
+| `make staging-collect-logs` | writes service logs to `LOG_DIR` (`staging-logs` by default), replacing secret values with `***` |
+| `make install-rollout` | installs the pinned version of the `docker-rollout` plugin (verifies SHA-256) |
+| `make production-key` | fills an empty `APP_KEY` in the production env file, never touches an existing one |
+| `make production` | first start: checks, image, infrastructure, migrations, application |
+| `make production-deploy TAG=<tag>` | zero-downtime release of a new version (`docker rollout`) |
+| `make production-rollback TAG=<tag>` | rolls back to a published tag, does not roll the database back |
+| `make production-pull` | pulls the application image from GHCR |
+| `make production-stop` | stops and removes production containers, volumes stay |
 | `make production-logs` | container logs |
 | `make production-status` | service status |
-| `make production-migrate` | production migrations |
-| `make install-rollout` | installs the pinned `docker-rollout` plugin version |
-| `make smoke-rollout` | a smoke test of the rollout under continuous traffic |
+| `make production-migrate` | migrations in production (never seeders) |
+| `make smoke-rollout` | rollout smoke test under continuous traffic with a local Traefik |
+| `make test-image` | builds the test image (the `dev` target) |
+| `make test-unit` | unit tests |
+| `make test-integration` | Feature and Integration tests against MySQL, in parallel |
+| `make test-e2e` | the full Playwright suite on staging (no specs yet) |
+| `make test-e2e-affected` | only the specs affected by the changes (see [affected E2E test selection](#e2e-affected)) |
+| `make test` | image, unit, integration and the full E2E suite |
+| `make lint` | `pint --test` |
+| `make analyse` | PHPStan (Larastan) |
+| `make audit` | `composer audit` and `npm audit` (needs network) |
+| `make ci` | local CI: lint, analyse, unit, integration, affected E2E (`E2E_SCOPE=full` for all) |
 
-The complex logic lives in `scripts/*.sh`: they exit with meaningful codes, need no input, and never print secrets.
-
-<!-- /SYNC -->
+Complex logic lives in `scripts/*.sh`: they exit with clear codes, need no input and print no secrets.
 
 <a id="databases"></a>
 ## External databases and the internal-dbs profile
@@ -401,6 +389,7 @@ Documents:
 | `FILE_RETENTION_SECONDS` | `86400` | retention period |
 | `DOCUMENTS_PER_PAGE` | `10` | list page size |
 | `CLEANUP_BATCH_SIZE` | `100` | cleanup batch size |
+| `CLEANUP_TIME_BUDGET_SECONDS` | `45` | how many seconds one cleanup run keeps processing batches |
 | `OUTBOX_BATCH_SIZE` | `100` | outbox publishing batch size |
 | `UPLOAD_RATE_LIMIT_PER_MINUTE` | `30` | uploads per minute per IP |
 | `DOCX_MAX_ENTRIES` | `1000` | entry limit in a DOCX |
@@ -430,6 +419,7 @@ RabbitMQ and email:
 | `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | `documents`, `CHANGE_ME` | account |
 | `RABBITMQ_VHOST`, `RABBITMQ_QUEUE` | `/`, `notifications` | vhost and queue |
 | `RABBITMQ_HEARTBEAT`, `RABBITMQ_CONFIRM_TIMEOUT` | `30`, `5` | heartbeat and publisher confirm wait, seconds |
+| `RABBITMQ_CONNECTION_TIMEOUT`, `MAIL_TIMEOUT` | `3`, `20` | broker connection timeout and SMTP timeout, seconds (not in `.env.example`) |
 | `NOTIFICATION_EMAIL` | `CHANGE_ME@example.com` | notification recipient |
 | `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT` | `smtp`, `smtp.example.com`, `587` | SMTP (staging: `mailpit`, `1025`) |
 | `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SCHEME` | `CHANGE_ME`, `CHANGE_ME`, `null` | `smtps` for implicit TLS on port 465 |
@@ -482,47 +472,39 @@ Mailpit is part of staging and captures all outgoing mail. The application reach
 
 Staging never sends mail outside the stack. The recipient comes from `NOTIFICATION_EMAIL` (`admin@documents-safe.test` in staging).
 
-<!-- SYNC: stage-04 -->
+To check the whole chain, clear the mailbox (`curl -s -X DELETE http://127.0.0.1:8025/api/v1/messages`), delete a file with the button on http://127.0.0.1:8080/documents and look at the messages (`curl -s http://127.0.0.1:8025/api/v1/messages`).
 
-To check the whole chain, empty the mailbox (`curl -s -X DELETE http://127.0.0.1:8025/api/v1/messages`), delete a file with the button on http://127.0.0.1:8080/documents, and look at the messages (`curl -s http://127.0.0.1:8025/api/v1/messages`).
-
-A few seconds later the mailbox holds an email with the file name, the reason (`manual` or `expired`) and the upload and deletion times. To expire a file without waiting a day, use the internal staging endpoints `POST /_testing/documents/<id>/expire` and `POST /_testing/cleanup`. If RabbitMQ was stopped, the email arrives after it starts again.
-
-<!-- /SYNC -->
+The email arrives within a few seconds, because the relay runs every 10 seconds. Right after the stack starts, the scheduler can stay silent for up to a minute. The subject is `Document deleted: <file name>`, and the body has the file name, the reason (`Deleted manually` or `Expired: the retention period ended and the document was removed automatically`), the upload and deletion times in UTC, the document id and the event id. To expire a file without waiting a day, use the staging service endpoints: `POST /_testing/documents/<id>/expire` and `POST /_testing/cleanup`. If RabbitMQ was stopped, the email arrives after it starts again.
 
 <a id="traefik"></a>
 ## Traefik integration
 
-<!-- SYNC: stage-07 -->
+The application is designed to run behind an existing external Traefik. The Docker provider labels sit on the `app` service only, and Traefik goes straight to FrankenPHP on port 8000: there is no other web server in the stack. Everything is configured with `TRAEFIK_ENABLED`, `TRAEFIK_ROUTER_NAME`, `TRAEFIK_DOMAIN`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINTS`, `TRAEFIK_TLS_ENABLED` and `TRAEFIK_CERT_RESOLVER`.
 
-The application is designed to run behind an existing external Traefik. Docker provider labels go on the `app` service, and everything is configured with `TRAEFIK_ENABLED`, `TRAEFIK_ROUTER_NAME`, `TRAEFIK_DOMAIN`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINTS`, `TRAEFIK_TLS_ENABLED` and `TRAEFIK_CERT_RESOLVER`.
-
-Compose has no conditional interpolation, so the labels live in separate override files and the Makefile picks the right ones from the env values: `docker-compose.traefik.yml` (labels and the external network), `docker-compose.traefik-tls.yml` (HTTPS) and `docker-compose.traefik-acme.yml` (HTTPS with an automatic certificate). With `TRAEFIK_ENABLED=false` no external network is needed, so local and staging runs work without Traefik.
+Compose has no conditional interpolation, so the labels live in separate override files, and `scripts/compose.sh` adds the ones the env file asks for (production only): `docker-compose.traefik.yml` (router and service labels, the external network `TRAEFIK_NETWORK`), `docker-compose.traefik-tls.yml` (`tls=true`) and `docker-compose.traefik-acme.yml` (`tls.certresolver`). The table in [TLS setup](#tls) shows which files are used in which mode. With `TRAEFIK_ENABLED=false` (the default) no external network is needed, so staging and local runs work without Traefik. `bash scripts/compose.sh production --preflight` checks the configuration, the external network and the selected mode.
 
 What matters behind a proxy:
 
-- The production `app` publishes no ports, and traffic arrives only through Traefik on the `TRAEFIK_NETWORK` network.
+- The production `app` publishes no ports, and traffic comes only through Traefik on the `TRAEFIK_NETWORK` network.
 - Laravel trusts `X-Forwarded-*` only from addresses in `TRUSTED_PROXIES`. Narrow the value to the Traefik network subnet if you know it.
-- Traefik sends traffic to healthy containers. The `app` healthcheck calls `/health` and fails once the file `/tmp/drain` exists in the container. That is how an old container leaves rotation during a rollout.
+- The Traefik Docker provider sends no traffic to a container until its health check is `healthy`, and drops the container from rotation as soon as its status stops being `healthy`. The `app` health check calls `/health` and fails when the file `/tmp/drain` exists in the container. The removal of the old container during a rollout is built on this. Do not set `providers.docker.allowEmptyServices` expecting unhealthy containers to stay in rotation, and do not turn off `providers.docker.watch`.
 
-<!-- /SYNC -->
+Nginx. It is not in the stack, and that is the project owner's choice. FrankenPHP is built on Caddy, so Caddy serves static files itself: a request for JS or CSS never reaches PHP and does not occupy Octane workers. Nginx between Traefik and the application would add one more proxy on the request path and one more image to build and roll out together with the application. Nobody forbids whoever deploys the application to use Nginx or Apache. The project owner's advice is to run Traefik as a separate docker compose project and, if an external Nginx or Apache already runs on the server, to forward the Traefik port to it. Traefik will route the traffic to the right application container on its own.
 
 <a id="tls"></a>
 ## TLS configuration
 
-<!-- SYNC: stage-07 -->
+TLS terminates at Traefik. Inside, FrankenPHP listens on plain HTTP on port 8000 and requests no certificates (`auto_https off`). The mode is chosen by variables in the env file, and `scripts/compose.sh` adds the matching override files. Three modes are supported:
 
-TLS terminates at Traefik. Inside, FrankenPHP listens on plain HTTP on port 8000 and requests no certificates (`auto_https off`). Three modes are supported:
+| Mode | Variables | Files added to `docker-compose.yml` |
+|---|---|---|
+| HTTP without TLS | `TRAEFIK_ENABLED=true`, `TRAEFIK_TLS_ENABLED=false`, `TRAEFIK_CERT_RESOLVER` empty | `docker-compose.traefik.yml` |
+| HTTPS with an existing certificate | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER` empty | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml` |
+| HTTPS with an automatic certificate (ACME) | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER=<resolver name from the Traefik configuration>` | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml`, `docker-compose.traefik-acme.yml` |
 
-| Mode | Variables |
-|---|---|
-| HTTP without TLS | `TRAEFIK_TLS_ENABLED=false`, `TRAEFIK_CERT_RESOLVER` empty |
-| HTTPS with an existing certificate | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER` empty |
-| HTTPS with an automatic certificate (ACME) | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER=<resolver name from the Traefik configuration>` |
+The resolver label is added only in ACME mode. For HTTPS also set `OCTANE_HTTPS=true` and `APP_URL=https://…`, so that Laravel builds links with the https scheme. A resolver without `TRAEFIK_TLS_ENABLED=true`, or a `TRAEFIK_*_ENABLED` value other than `true` or `false`, is not ignored: the script stops with a message.
 
-The resolver labels are added only in ACME mode. For HTTPS also set `OCTANE_HTTPS=true` and `APP_URL=https://…` so Laravel builds links with the https scheme.
-
-<!-- /SYNC -->
+What was verified: `bash scripts/compose.sh production --preflight` builds the configuration in every mode (Traefik off, HTTP, TLS, ACME, each with and without the `internal-dbs` profile), and in ACME mode the labels merge into the expected set. What was not verified: issuing a certificate and TLS routing on a real Traefik with ACME. The smoke test of the rollout confirms operation behind Traefik in HTTP mode (see [Updating and rolling back images](#updating)).
 
 <a id="assets"></a>
 ## Frontend asset versioning and caching
@@ -554,25 +536,38 @@ make test-unit          # unit tests, no services needed
 make test-integration   # Feature and Integration against MySQL, Redis and RabbitMQ of the staging stack
 make lint               # pint --test
 make analyse            # phpstan, level 6
-make test               # build the image once, then unit and integration
-make ci                 # build the image once, then lint, analyse, unit, integration
+make test-e2e           # the full Playwright suite on staging
+make test-e2e-affected  # only the affected specs
+make test               # build the image once, then unit, integration and the full E2E suite
+make ci                 # build the image once, then lint, analyse, unit, integration and the affected E2E specs
 ```
 
-The aggregate targets (`test`, `ci`) build the test image once and pass `SKIP_BUILD=1` to the steps. Run them without `-j`, because the image has to exist before the first step. The image name is set by `TEST_IMAGE` (`documents-safe-dev:local` by default).
+The aggregate targets (`test`, `ci`) build the test image once and pass `SKIP_BUILD=1` to the steps. Run them without `-j`, because the image has to exist before the first step. The image name is set by `TEST_IMAGE` (`documents-safe-dev:local` by default). `make test` and `make ci` leave the staging stack running, like `make staging`. `E2E_SCOPE=full make ci` runs the full E2E suite instead of the affected specs.
 
 The tests never touch staging data. They use the `documents_test` database (created by `docker/mysql/init/01-test-database.sql` when the MySQL volume is first initialized) and Redis database 15, keep cache and sessions in memory, and run the queue synchronously. Tests that need the broker or Redis use the real services of the stack.
 
-<!-- SYNC: stage-03b -->
+Parallel runs. Feature and Integration go through `php artisan test --parallel --processes=${TEST_PROCESSES:-2}` on paratest 7.31 and PHPUnit 13.5, and Unit stays serial. Each process works in its own database, `documents_test_test_N` (the grant on `documents_test%` comes from `docker/mysql/init/01-test-database.sql`). The default is two processes, not the number of cores: each one boots the application and runs `migrate:fresh` in its own database, and MySQL runs that DDL one statement at a time. Change it with a variable: `TEST_PROCESSES=4 make test-integration`, and `1` means serial. Tests-only timings on 16 cores: 2 processes 2.5–2.8 s, 3 processes 3.1–3.3 s, 4 processes 3.3–3.8 s, serial 3.5 s, 8 processes 11.6–12.0 s, 16 processes 7.8–9.7 s. Today the gain is about a second on 92 tests and grows with the suite. The deletion race test used to wait 4 seconds per scenario, and now its child processes start on a signal, which cut the suites from 17 to about 5 seconds.
 
-Parallel runs: the Unit, Feature and Integration suites run through `php artisan test --parallel` (the process count defaults to the number of cores), and each process gets its own database `documents_test_test_N`. Timings of `make lint`, `make analyse`, `make test-unit`, `make test-integration` and `make ci` on a cold and a warm cache come from `decisions/STAGE_03B_DECISIONS.md`.
+Timings in seconds (WSL on Docker Desktop, 16 cores, noisy numbers, not every cell was re-measured; taken before the E2E step was added to `make ci`):
 
-<!-- /SYNC -->
+| Target | Before, warm cache | After, warm cache |
+|---|---|---|
+| `make lint` | 8.9 | 7.2 (2.9 with the image reused) |
+| `make analyse` | 14.3 | 11.3 (6.5 with the image reused) |
+| `make test-unit` | 10.0 | 7.6 (2.6 with the image reused) |
+| `make test-integration` | 28.4 | about 10 |
+| `make ci` | 65.1 (cold 101.9) | 42.2 |
 
-<!-- SYNC: stage-06 -->
+Details and explanations: [`decisions/STAGE_03B_DECISIONS.md`](decisions/STAGE_03B_DECISIONS.md). How to write tests that are safe to run in parallel is described in [`AGENTS.md`](AGENTS.md): a database per process number, suffixes for shared resources, no fixed `sleep` calls.
 
-The Playwright E2E tests (`make test-e2e`, `make test-e2e-affected`) run in a container with the `mcr.microsoft.com/playwright:v1.66.0-noble` image on the staging network. They cover navigation, PDF and DOCX upload with progress, validation errors, the list, deletion with confirmation and cancellation, automatic expiration, pagination, responsive layouts, and the emails in Mailpit through the real RabbitMQ and consumer. There is no day-long wait: the `/_testing/*` endpoints create the expiry. The full suite runs in Chromium, Firefox and WebKit, and the nightly run goes through all three.
+The Playwright E2E scaffold is ready, but the repository has no E2E specs yet. The `tests/e2e/specs/` directory is empty: the project owner decided to ship the first version without specs and to write them in the last stage. The project therefore has no E2E coverage today. What is already in place:
 
-<!-- /SYNC -->
+- `playwright.config.ts`: projects `chromium`, `firefox`, `webkit` and `mobile-chromium` (Pixel 7), 60 seconds per test, two retries only when `CI` is set, reports in `playwright-report/` and `test-results/junit.xml`;
+- the runner image `tests/e2e/Dockerfile` on `mcr.microsoft.com/playwright:v1.66.0-noble` and the `e2e` service in `docker-compose.test.yml`;
+- typed helpers in `tests/e2e/support/`: a client for the documents API, the `/_testing/*` endpoints, a Mailpit client that waits for a message by condition, and a shared `test` with fixtures;
+- `make test-e2e` (starts staging, waits for the scheduler's first tick, type-checks, runs Playwright with `--pass-with-no-tests`, copies the reports) and `make test-e2e-affected`.
+
+For now a run with zero specs only proves that the stack starts, the helpers compile and the reports are created. The helpers were exercised by a throwaway spec that never reached the repository: upload, list, delete, expiry and an email in Mailpit through the real outbox, RabbitMQ and consumer passed in all four projects. The planned scenarios are described in `decisions/IMPLEMENTATION_PLAN.md`.
 
 <a id="e2e-affected"></a>
 ## Affected E2E test selection
@@ -609,7 +604,7 @@ printf 'resources/js/upload.js\n' | docker run --rm -i -v "$PWD:/app" -w /app no
   node scripts/e2e-affected.mjs --files - --format json
 ```
 
-While the repository has no spec files, every real run ends in `full`, because the selector treats a missing spec as drift in the map. The selector's own tests:
+While the repository has no spec files, any selection that includes at least one spec ends in `full`, because the selector treats a missing spec as drift in the map. A documentation-only change gives `none`. The selector's own tests:
 
 ```bash
 docker run --rm -v "$PWD:/app" -w /app node:26.15.0-alpine \
@@ -619,40 +614,75 @@ docker run --rm -v "$PWD:/app" -w /app node:26.15.0-alpine \
 <a id="ci"></a>
 ## CI/CD
 
-<!-- SYNC: stage-08 -->
+The `.github/workflows/ci.yml` workflow runs in four cases:
 
-The workflow `.github/workflows/ci.yml` runs on `push`, `pull_request`, `workflow_dispatch` and on a nightly schedule at `0 2 * * *` UTC. Branches and pull requests have `concurrency` that cancels superseded runs, and image publication is never cancelled.
+- a push to `main` and to `v*` tags;
+- `pull_request`;
+- every night at 02:00 UTC (`0 2 * * *`);
+- manually (`workflow_dispatch`): you choose the E2E scope (`full` or `affected`) and the browsers (`chromium,firefox,webkit` by default).
 
-Jobs run in parallel where they can and call the same make targets you use locally:
+A branch without an open pull request gets no run of its own: otherwise a branch with a PR would run twice. Default permissions are `contents: read`. Every action is pinned to a commit SHA.
 
-1. checkout with enough history to pick the affected specs;
-2. dependency installation with caching;
-3. Pint and PHPStan (`make lint`, `make analyse`);
-4. unit and integration tests (`make test-unit`, `make test-integration`);
-5. frontend and image builds with Buildx, with separate GitHub Actions cache scopes for `app` and `dev`;
-6. staging startup, migration and seeder checks, and `/health`;
-7. E2E: the affected specs on push and pull requests, the full cross-browser suite nightly and on `workflow_dispatch`;
-8. reports, traces, screenshots and Compose logs as artifacts, without secrets;
-9. publishing the image to GHCR only after the tests pass and never for pull requests;
-10. nightly, additionally `composer audit`, `npm audit` and a Trivy image scan.
+```text
+quality, unit, integration, assets, build   start together
+build   --> staging-e2e                      image from build, staging stack, E2E
+build   --> security                         nightly and manual runs only
+all others except security --> publish       push to main and v* tags only
+```
 
-CI uses the same staging as local work and the same image for every service.
+| Job | What it does |
+|---|---|
+| `quality` | `make lint`, `make analyse` |
+| `unit` | `make test-unit` |
+| `integration` | `make test-integration`, then `make staging-destroy` |
+| `assets` | `npm ci`, `npm run build`, a check of `public/build/manifest.json`, `npm run typecheck` |
+| `build` | builds the `app` image once and saves it as the `app-image` artifact (kept for 1 day) |
+| `staging-e2e` | loads the artifact, checks the id and the `revision` label, starts staging from that image (`make staging`), runs `make staging-verify`, then E2E, and always `make staging-collect-logs` and `make staging-destroy` |
+| `security` | `make audit` (composer audit and npm audit) and a Trivy scan of the image (HIGH and CRITICAL only, vulnerabilities without a fix are ignored) |
+| `publish` | pushes the same image to GHCR (see [Publishing to GHCR](#ghcr)) |
 
-<!-- /SYNC -->
+The image is built once, tested and published unchanged: only the artifact moves between jobs, and nothing reaches the registry before the tests are green. `make staging-verify` checks that `app`, `scheduler`, `queue-worker` and `init` run exactly the loaded image. The jobs call the same make targets as local work, so `make ci` repeats the pipeline on a developer machine. Staging in CI is the same as local staging and differs only by `STAGING_NO_BUILD=1`.
+
+On a push or a pull request, E2E runs in Chromium and picks only the affected specs (`make test-e2e-affected`; the comparison base is `origin/<base>` for a PR and `github.event.before` for a push). The nightly run and a manual `full` run use the full suite: Chromium, Firefox and WebKit by default. There are no specs yet, so the E2E step passes with zero tests: the time goes into building the runner image, starting the stack and waiting for the scheduler (up to a minute).
+
+The nightly run adds the `security` job: `composer audit`, `npm audit` and a Trivy scan of the image. It is not part of the `publish` conditions: a new advisory can turn the nightly run red without any change in the code, and an unrelated release should not be blocked by that.
+
+Cancellation is configured per job: a new push or a PR update cancels the tests of the previous run, but not `publish` (it has its own group that never cancels), and nightly and manual runs are never cancelled.
+
+The first run on GitHub (run 48836492350) failed at `make staging`: Compose 2.38.2 on the runner answers `has no healthcheck configured` for services that have no health check in the Compose file. The fix was process-based health checks on `scheduler` and `queue-worker`. The next run (run 48840754920, commit `dae7396`) passed completely and the image was published. The `security` job is skipped in it: it runs only nightly and manually.
+
+When CI does not run. A change that touches only `README*.md`, `decisions/**`, `docs/**`, `AGENTS.md` and `CLAUDE.md` starts no `push` or `pull_request` run (`paths-ignore`). If a push contains even one file outside the list, the pipeline runs. Nightly and manual runs ignore path filters. GitHub does not evaluate path filters for tags, so a `v*` tag always starts CI; this has not been tried in practice because there are no tags yet.
+
+The second way is `[skip ci]` at the end of a commit subject (`docs(readme): fix typo [skip ci]`). GitHub also accepts `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]`. For a push of several commits the last one counts, so put the marker in the last commit. For a pull request the HEAD commit counts. Use the marker for changes that `paths-ignore` does not know about (for example a comment in a script), and never for code, configuration, dependencies, the Dockerfile or workflows: those need the tests and the image build. The rule is written down in [`AGENTS.md`](AGENTS.md).
+
+What follows from this:
+
+- A skipped run leaves the required checks in the Pending state. If branch protection for `main` is enabled and requires the CI jobs, a documentation-only pull request cannot be merged. The ways out: do not require CI for documentation, push documentation straight to `main`, or add an always-running workflow with the same job names. There is no branch protection yet, and a stand-in green check was not added in advance.
+- A skipped push builds and publishes no image, so a documentation commit has no `sha-<commit>` tag. Deploy a release tag or the SHA of the last commit that went through CI.
+- The nightly run watches `main` regardless of skips: if `[skip ci]` ends up by mistake on a commit on top of broken code, the next night finds it.
 
 <a id="ghcr"></a>
 ## GHCR publication
 
-<!-- SYNC: stage-08 -->
+One custom image is published: `ghcr.io/<owner>/<repository>-app`, which for this repository is `ghcr.io/monikon22/documents-safe-service-app` (lower case). MySQL, Redis, RabbitMQ and Mailpit come from official images and are not republished.
 
-One custom image is published: `ghcr.io/<owner>/<repository>-app`. MySQL, Redis, RabbitMQ and Mailpit come from the official images and are not republished. Tags: the commit SHA (immutable), a semantic version, the branch name, and `latest` only for validated builds of the default branch. `GITHUB_TOKEN` gets explicit, minimal permissions, and pull requests have no publishing or registry access. The image carries the `org.opencontainers.image.revision` and `org.opencontainers.image.version` labels, which `make production-deploy` uses to confirm that the pulled tag is the requested release.
+The image is built once (the `build` job), tested in `staging-e2e` and pushed to the registry without a rebuild: `publish` loads the same tar archive, checks the image id and runs `docker tag` and `docker push`. Publishing happens only on a push to `main` and on `v*` tags, and only when all the other jobs finished green. Pull requests, scheduled runs and manual runs do not publish: a rebuild of the same commit is not byte-identical to the first build and would give the `sha-<commit>` tag a second digest.
 
-<!-- /SYNC -->
+| Tag | When |
+|---|---|
+| `sha-<full commit SHA>` | always, an existing tag is never overwritten |
+| branch name | a push to a branch (`main`) |
+| `1.2.3` (no `v`) | a push of tag `v1.2.3` |
+| `latest` | the default branch only |
+
+Image labels: `org.opencontainers.image.revision` is the full SHA, and `org.opencontainers.image.version` is `sha-<SHA>` or the release number. `make production-deploy` uses them to check that the pulled tag matches the requested release. Only the `publish` job has the `packages: write` permission, and pull requests have no access to the registry. The image carries no provenance or SBOM: it is pushed from a tar archive, not from buildx.
+
+Checked after the first green run: `ghcr.io/monikon22/documents-safe-service-app:latest` can be pulled without authentication, and its `revision` and `version` labels point to commit `dae7396` (`sha-dae7396ed5aaae4d2614afd92f48022a5d76b073`).
 
 <a id="retention"></a>
 ## Image retention policy
 
-A separate workflow, `.github/workflows/ghcr-retention.yml` (the logic is in `scripts/ghcr-retention.mjs`), cleans up old package versions. It runs on Sundays at 03:17 UTC and on demand. By default it only logs what it would delete.
+A separate workflow, `.github/workflows/ghcr-retention.yml` (the logic is in `scripts/ghcr-retention.mjs`), cleans up old package versions. It runs on Sundays at 03:17 UTC and on demand. By default it only logs what it would delete. Why a custom planner was written instead of a ready-made action is explained in [`decisions/STAGE_08A_DECISIONS.md`](decisions/STAGE_08A_DECISIONS.md).
 
 | Version | Rule |
 |---|---|
@@ -681,26 +711,30 @@ Review the dry run first. Do not set `untagged_max_age_days=0`: it would immedia
 
 Staging is rebuilt from the working tree: `make staging-deploy` recreates all containers and keeps the volumes. For incompatible schema changes use `make staging-destroy`, see [Troubleshooting](#troubleshooting).
 
-<!-- SYNC: stage-07 -->
-
 Production is updated with:
 
 ```bash
-make production-deploy IMAGE_TAG=<tag-or-SHA>
+make production-deploy TAG=<tag-or-SHA>
 ```
 
-The script runs these steps in order and stops at the first error:
+Use a tag that exists in the registry: `sha-<full commit SHA>` or a release number without `v` (for example `1.2.3`). A branch tag and `latest` do not qualify, because they are not releases. A tag is required: `TAG` or `IMAGE_TAG`. An image for a commit that CI skipped (for example one with documentation changes only) is not in the registry, and `deploy.sh` exits with code 5 for that SHA.
 
-1. validates the env and the Compose configuration;
+`scripts/deploy.sh` runs the steps in order and stops at the first error:
+
+1. validates the env file, the Traefik override selection and `compose config`;
 2. takes a lock (`flock`), so two rollouts cannot run at once;
-3. pulls the image from GHCR and compares its `revision` and `version` labels with the requested release;
-4. starts missing services without recreating existing ones (`--no-recreate`);
-5. runs migrations once, in a one-off container from the new image;
-6. rolls out `app` through `docker rollout`: the new container has to become healthy, the old one is taken out of rotation (its healthcheck fails after `touch /tmp/drain`), waits for running requests, uploads included, and then stops;
-7. recreates `scheduler` and `queue-worker`: the scheduler without overlapping runs, the worker after its current job finishes;
-8. verifies readiness and records the release in `.deploy/` for rollback.
+3. checks that `docker-rollout` is installed in the pinned version;
+4. pulls the image from GHCR;
+5. compares the `org.opencontainers.image.version` and `revision` labels with the requested release;
+6. starts the missing infrastructure (`rabbitmq`, plus `mysql` and `redis` with the `internal-dbs` profile) without recreating what already runs;
+7. runs migrations once in a one-off container from the new image. The old version keeps serving meanwhile;
+8. rolls out `app` through `docker rollout`;
+9. recreates `scheduler` and `queue-worker`: Compose stops the old container before it creates the new one, so two schedulers never run together, and the worker finishes its current job or the broker redelivers it;
+10. verifies readiness (two clean passes in a row: every container is running and healthy, the three PHP services run exactly the expected image, `/health` answers inside every `app`) and records the release in `.deploy/`.
 
-MySQL, Redis and RabbitMQ are not restarted in a normal rollout. If the new container fails its healthcheck, the rollout exits with a non-zero code and the old containers keep serving.
+MySQL, Redis and RabbitMQ are not restarted by a normal rollout. Exit codes: `5` the image could not be pulled, `6` the labels do not match the release, `8` migrations failed (nothing was rolled out), `9` the rollout failed (the old containers keep serving, the new ones are removed), `11` the readiness check failed after the rollout (the new release stays, and the message points to `make production-rollback`). The full list is in the header of `scripts/deploy.sh`.
+
+How the zero-downtime rollout works. `docker rollout` starts twice as many `app` containers from the new image and waits until the new ones are healthy. If that does not happen within `ROLLOUT_TIMEOUT` (120 seconds), the new containers are removed and the old ones are untouched. Then the script pauses so Traefik learns about the new containers, and runs a pre-stop hook in every old one: `touch /tmp/drain && sleep N`. The `app` health check (every 5 seconds, 3-second timeout, three retries) fails while `/tmp/drain` exists, the container turns unhealthy, and Traefik stops sending it traffic. Only then does `docker rollout` stop it: SIGTERM, then the 25-second Caddy grace period (`stop_grace_period` is 35 seconds). The pause `N` is derived from the old container's health check settings (interval × retries + timeout + a 10-second margin) and defaults to 28 seconds; `DRAIN_SECONDS` overrides it. Requests already in flight continue during the pause and the stop, so an upload is not cut off. Assets work the same way: the new containers publish their hashed files into the shared volume before they become healthy, so a page from either version finds its files in either container.
 
 Rollback:
 
@@ -708,11 +742,18 @@ Rollback:
 make production-rollback TAG=<tag-or-SHA>
 ```
 
-It uses the same mechanism and the same image checks. It does not roll migrations back. The schema therefore has to work with both the old and the new application version: potentially incompatible changes ship in two releases following expand and contract, and destructive migrations are not part of an ordinary rollout. If a migration did change the schema incompatibly, rolling back the image may need manual work in the database.
+The command pulls the immutable image, verifies its labels, rolls it out the same way and writes `action=rollback` to `.deploy/releases.log`. It does not roll the database back. A rollback works when every migration since the target release was backward compatible. For that, make schema changes in the expand and contract style: first add nullable columns or new tables, then deploy code that writes to both places, and drop or rename only in a later release, once no running version reads the old shape. If a release dropped or renamed a column or table that the older code uses, changed a type or constraint that the older code violates, or moved data in a way the older code misreads, restore the schema by hand from a backup or ship a corrective forward migration, and only then roll the image back. Destructive migrations are not part of a routine rollout.
 
-Zero downtime is something `make smoke-rollout` has to prove: it sends pages, assets and uploads during a rollout and checks for 502 and 503 responses, preserved files, and the behavior with a broken image.
+What was verified. `make smoke-rollout` (about 10 minutes, only Docker is needed) builds two images: B differs from A by one CSS rule, so its stylesheet hash is different. It starts a local Traefik `traefik:v3.8.2` on `127.0.0.1:18081` and a separate Compose project, and during the rollout it runs four concurrent traffic loops: pages, assets named by freshly fetched HTML, fast uploads of `sample.pdf`, and slow uploads (about 13 seconds in flight, so one spans the moment of the switch). The result of one run:
 
-<!-- /SYNC -->
+| Scenario | Requests | Failures | Other |
+|---|---|---|---|
+| rollout from A to B | 3200 | 0 (no 502, 503 or 504) | 268 of 268 uploads returned 201, 10 slow ones were in flight during the rollout; every file stayed in the list; the rollout took 115 seconds |
+| an image that never becomes healthy | 2390 | 0 | `deploy.sh` exited with code 9 after 82 seconds, the `app` container stayed the same, the broken one was removed, `scheduler` and `queue-worker` were untouched, the release record did not change |
+
+Together that is about 5600 requests with no failures. The test confirmed on `traefik:v3.8.2` that a new container gets no traffic while it is `starting`, and that a drained old one causes no 502 or 503.
+
+Not verified: TLS and ACME on a real Traefik, pulling the image from the registry inside `deploy.sh` (the smoke test runs with `SKIP_PULL=1`), the whole `rollback.sh` (it takes the same path as `deploy.sh --rollback`), and external MySQL and Redis. Everything else rests on one run on Docker Desktop, WSL, one host.
 
 <a id="troubleshooting"></a>
 ## Troubleshooting
@@ -741,11 +782,12 @@ An upload answers "file too large". That is a 413 from Caddy: the body is more t
 
 `docker compose exec app php -i` shows different limits. `exec` bypasses the entrypoint, so php.ini uses its defaults (11 and 12 MiB). To see the real values, run it through `/usr/local/bin/docker-entrypoint php -i`.
 
-<!-- SYNC: stage-04 -->
+No emails arrive. Check in this order:
 
-No emails arrive. Check in this order: `make staging-logs SERVICE=queue-worker` (the consumer is running, no SMTP errors), `make staging-logs SERVICE=scheduler` (the relay publishes events), the RabbitMQ UI at http://127.0.0.1:15672 (messages in `notifications` and `notifications.failed`), and the value of `NOTIFICATION_EMAIL`.
-
-<!-- /SYNC -->
+1. `make staging-logs SERVICE=queue-worker`: the consumer is running and the log has no SMTP errors. If the container keeps restarting and `messaging:setup` complains about incompatible arguments of the `notifications` queue, that queue was created by an older version without a dead-letter setting. Delete it (`rabbitmqctl delete_queue notifications` inside the `rabbitmq` container, the queue must be empty) or recreate the stack with `make staging-destroy`.
+2. `make staging-logs SERVICE=scheduler`: the relay runs every 10 seconds. If the broker is down, you will see `outbox.publish_failed` lines with `attempts` and `next_attempt_at`. Right after the stack starts, the scheduler can stay silent for up to a minute.
+3. The RabbitMQ UI at http://127.0.0.1:15672: messages in `notifications` and `notifications.failed`. An event in `notifications.failed` means five delivery attempts failed. The reason is in the `queue-worker` log (the `notifications.failed` error) and in the `failed_jobs` table.
+4. The value of `NOTIFICATION_EMAIL`: an empty or invalid address leads to the same chain of retries and the dead-letter queue.
 
 <a id="limitations"></a>
 ## Known limitations and trade-offs
@@ -759,28 +801,13 @@ No emails arrive. Check in this order: `make staging-logs SERVICE=queue-worker` 
 - The rate limiter counts per IP. Behind a proxy the count is only correct with the right `TRUSTED_PROXIES`.
 - All services run on one Compose host. The project adds no high availability for MySQL, Redis or RabbitMQ.
 - Predis is written in PHP and a little slower than phpredis, but phpredis does not build on PHP 8.6.
-
-<!-- SYNC: stage-03b -->
-
-- Physical cleanup handles one batch per minute. If more than `CLEANUP_BATCH_SIZE` files expire per minute, the backlog of files to delete from disk grows, though logical expiration is not affected.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-04 -->
-
-- Notifications are delivered at-least-once, so a consumer failure can produce a repeated email. Notification delay is normally seconds (the relay interval is 10 seconds) and grows until the broker returns if it is unavailable. Events in `notifications.failed` are handled by hand.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-08 -->
-
-- The repository has no remote server, so the workflows were checked locally (`actionlint`, running the make targets) and have not yet run on GitHub Actions.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-07 -->
-
-- Rolling back the image does not roll back migrations. Schema compatibility between neighboring releases is the developer's job (expand and contract).
-- Zero-downtime rollout depends on an external Traefik and on the `docker-rollout` plugin, which has to be installed on the server.
-
-<!-- /SYNC -->
+- Physical cleanup works inside the `CLEANUP_TIME_BUDGET_SECONDS` budget (45 seconds) per run and does not promise to empty the expired queue within a minute. If files expire faster than that, the backlog of files to delete from disk grows. Logical expiration is not affected.
+- Notifications are delivered at least once, so a consumer crash can produce a duplicate email. Normally the email arrives within seconds (the relay runs every 10 seconds), and while the broker is down it waits for the broker to come back. Events in `notifications.failed` are handled by hand.
+- The `laravel-queue-rabbitmq` 15.0.2 library does not work with Laravel 13.46: its own consumer loop dies on the first message with `ArgumentCountError`, and there is no newer version. The project therefore carries `App\Queue\RabbitMQConsumer`, a copy of that loop on the current Worker API. Delete the class when a fixed library version is released.
+- The health checks of `scheduler` and `queue-worker` verify that the process exists, not that it works. A hung but live process stays `healthy`. Docker restarts a container only when the process exits, not on `unhealthy`.
+- There are no E2E specs in the repository yet (see [Running tests](#tests)): the scaffold is ready, and the project has no E2E coverage today. The specs are written in the last stage, by the project owner's decision.
+- CI on GitHub is confirmed by one run triggered by a push to `main` (run 48840754920). The nightly scheduled run, publishing from a `v*` tag and the retention workflow were not part of that check.
+- A `sha-<commit>` image does not exist for every commit: a new push to `main` cancels the tests of the previous run, and commits that change only documentation skip CI. The published image carries no provenance or SBOM. Trivy checks only HIGH and CRITICAL and ignores vulnerabilities that have no fix.
+- Rolling an image back does not roll back migrations. The developer keeps the schema compatible between neighbouring releases (expand and contract).
+- Zero-downtime rollout depends on an external Traefik and on the `docker-rollout` plugin, which has to be installed on the server. Requests longer than 53 seconds are cut off during a rollout (a 28-second pause plus the 25-second Caddy grace period).
+- The rollout was verified by one smoke run on Docker Desktop (WSL, one host). Not verified: TLS and ACME on a real Traefik, pulling the image from the registry inside `deploy.sh` (the smoke test runs with `SKIP_PULL=1`), the whole `rollback.sh` (it takes the same path as `deploy.sh --rollback`), and external MySQL and Redis.

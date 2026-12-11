@@ -42,6 +42,8 @@ The project solves a Middle PHP test assignment: a PDF and DOCX store with autom
 
 The application has no authentication because the assignment did not ask for it. Anyone who opens the address sees every file and can delete any of them. If the address is public, protect it from the outside, for example with basic auth in Traefik.
 
+The project was built with AI agents: Claude Opus 5.5 orchestrated and reviewed, Claude Sonnet 5.5 implemented the stages, and Claude Fable 5.2 acted as an advisor. The prompts, the role split and the reasoning behind the decisions are collected in [`decisions/PROMPTS_AND_REASONING.md`](decisions/PROMPTS_AND_REASONING.md); the project requirements are in [`decisions/MAIN_PROMPT.md`](decisions/MAIN_PROMPT.md).
+
 <a id="features"></a>
 ## What is implemented
 

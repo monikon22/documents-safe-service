@@ -10,20 +10,22 @@ Every implementation agent must read sections 1–4 before touching code; contra
 |---|---|---|---|---|
 | 01 | Laravel foundation & tooling | — | done | [STAGE_01](STAGE_01_DECISIONS.md) |
 | 02 | Runtime infrastructure (Docker, FrankenPHP/Caddy, staging, Makefile core) | 01 | done | [STAGE_02](STAGE_02_DECISIONS.md) |
-| 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | pending | — |
+| 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | in progress | — |
 | 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 | pending | — |
-| 05 | Frontend UI (Blade + Bootstrap + jQuery) | 03 | pending | — |
-| 06 | Playwright E2E & affected-spec selection | 04, 05 | pending | — |
+| 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | in progress (worktree) | — |
+| 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | in progress (worktree) | — |
+| 06 | Playwright E2E specs | 04, 05, 06a | pending | — |
 | 07 | Production deployment: Traefik, rollout, rollback, smoke test | 06 | pending | — |
-| 08 | GitHub Actions: CI, nightly, GHCR publish & retention | 07 | pending | — |
+| 08a | GHCR retention workflow | — | in progress (worktree) | — |
+| 08 | GitHub Actions: CI, nightly, GHCR publish | 07, 08a | pending | — |
 | 09 | Documentation (README.md / README.ru.md) | 08 | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 
 **Requirement changes**
 - 2026-12-11 — Nginx removed from the stack by the project owner (MAIN_PROMPT updated). FrankenPHP/Caddy serves both PHP and static assets; Traefik routes directly to `app`; only one custom image (`-app`) is built and published.
 
-Stages 04 and 05 are authored in parallel in isolated git worktrees (disjoint file sets, see section 5).
-Only one agent at a time may build images or run a Docker Compose stack (host: 16 CPU / 8 GB RAM).
+**Parallelism** (owner request 2026-12-11: run independent stages concurrently). Work that relies only on fixed contracts runs in isolated git worktrees and is merged into `main` by the orchestrator after review: 05 ∥ 03, 06a ∥ 03, 08a ∥ 03; later 04 ∥ 05-fixes, 08 ∥ 09-drafting where possible.
+Only one agent at a time may run a Docker Compose stack or the `make test-*`/`make ci` targets (they share the `documents-safe-staging` project and 8 GB RAM). Worktree agents may use light one-off containers only (`node:26.15.0-alpine`, `ds-tools:stage01` bind-mounted on their own worktree path).
 
 ## 1. Environment facts (verified 2026-12-11)
 
@@ -225,6 +227,23 @@ Stage 02: `help, staging, staging-build, staging-deploy, staging-stop, staging-l
 Stage 06: `test-e2e, test-e2e-affected` (+ include E2E in `test`/`ci`).
 Stage 07: `production, production-deploy, production-rollback, production-pull, production-stop, production-logs, production-status, production-migrate`, plus `install-rollout`, `smoke-rollout`.
 Complex logic lives in `scripts/*.sh` (`set -Eeuo pipefail`, explicit exit codes, non-interactive, no secret echo).
+
+### 3.11 E2E spec files (Stage 06 writes them, Stage 06a maps to them)
+
+All under `tests/e2e/specs/`, helpers under `tests/e2e/support/`, config `playwright.config.ts` at the repo root.
+
+| Spec | Covers |
+|---|---|
+| `navigation.spec.ts` | navbar links, page titles, 404 page |
+| `upload.spec.ts` | async PDF and DOCX upload, progress bar, success state, file appears in management page, persistence after reload |
+| `upload-validation.spec.ts` | invalid types, disguised/corrupted files, oversized files, server validation errors, rate-limit error rendering |
+| `documents-list.spec.ts` | loading/empty/error/retry states, table contents, human sizes, dates and remaining time, pagination |
+| `documents-delete.spec.ts` | confirmation modal, cancellation, successful deletion, deleting an already-removed document |
+| `expiration.spec.ts` | logical expiry hides a document immediately, scheduled/forced cleanup, expired notification |
+| `notifications.spec.ts` | manual and expired deletion emails in Mailpit (recipient, subject, file name, reason) through the real RabbitMQ consumer |
+| `responsive.spec.ts` | mobile/tablet layouts of both pages |
+
+Path → spec mapping lives in `tests/e2e/affected-map.json`; the selector is `scripts/e2e-affected.mjs`.
 
 ## 4. Rules for every implementation agent
 

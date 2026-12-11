@@ -8,7 +8,7 @@ Every implementation agent must read sections 1–4 before touching code; contra
 
 | Stage | Title | Depends on | Status | Decisions |
 |---|---|---|---|---|
-| 01 | Laravel foundation & tooling | — | pending | — |
+| 01 | Laravel foundation & tooling | — | done | [STAGE_01](STAGE_01_DECISIONS.md) |
 | 02 | Runtime infrastructure (Docker, FrankenPHP/Caddy, staging, Makefile core) | 01 | pending | — |
 | 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | pending | — |
 | 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 | pending | — |

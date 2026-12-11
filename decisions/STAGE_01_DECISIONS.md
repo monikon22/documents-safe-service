@@ -87,3 +87,27 @@ All PHP commands ran in a PHP 8.6.0 container with the repository mounted at `/a
 - Skeleton migrations still create `users`, `password_reset_tokens`, `sessions`, `cache`, `jobs`, `job_batches` tables; Stage 02/03 decide what stays. `failed_jobs` is needed.
 - `OCTANE_WORKERS` is not part of `config/octane.php`; Stage 02 passes it as `octane:start --workers`.
 - The tools image used here is not committed; the project Dockerfile comes in Stage 02.
+
+## Orchestrator review
+
+Reviewed commits `1a6c1f9..cb77467` (diff, `bootstrap/app.php`, `config/queue.php`, `config/documents.php`, `phpunit.xml`, lockfiles).
+
+Validation re-executed by the orchestrator (2026-12-11, `ds-tools:stage01` = FrankenPHP 1.14.1 / PHP 8.6.0 + extensions; `node:26.15.0-alpine`):
+
+| Check | Result |
+|---|---|
+| `composer validate --strict` | valid |
+| `vendor/bin/pint --test` | PASS, 31 files |
+| `vendor/bin/phpstan analyse` | No errors |
+| `php artisan test` | 9 passed (39 assertions) |
+| `npm ci && npm run build` | `manifest.json`, `app-BbRluUcX.css`, `app-DgNAE5od.js` |
+| `grep -rn "env(" app routes bootstrap database` | no matches |
+| `package-lock.json` resolved hosts | 51 × registry.npmjs.org only |
+
+Findings:
+- Trusted proxies applied in `app()->booted()` — verified that `Middleware::trustProxies()` sets static state on `TrustProxies`, so late application is effective for every request (also under Octane, where the app boots once per worker). Accepted.
+- **Carried forward to Stage 02:** `mbstring` must be added to the extension list (absent in the FrankenPHP 8.6 image).
+- **Carried forward to Stage 03:** skeleton migrations `create_users_table` (users, password reset tokens, sessions) and `create_cache_table` are unused (no authentication, sessions/cache on Redis) and should be removed; keep `failed_jobs` (from `create_jobs_table`; `jobs`/`job_batches` may be dropped as the queue is RabbitMQ).
+- **Carried forward to Stage 04:** php-amqplib needs `read_write_timeout` ≥ 2 × heartbeat; set it explicitly in the `rabbitmq` connection options. `notification_email` has no default — validate it at notification time and fail loudly.
+
+No correction round was required. Stage 01 accepted.

@@ -1,6 +1,6 @@
-# Stage 07: Production deployment (draft, phase 1)
+# Stage 07: Production deployment (draft)
 
-Phase 1 is authoring and static validation. Nothing was built or started. The rollout smoke test (phase 2) has not been run yet; the section "Phase 2" at the end is the list of what it still has to prove.
+Phase 1 was authoring and static validation; phase 2 ran `make smoke-rollout` and it passed (see "Phase 2 results").
 
 ## Implemented functionality
 
@@ -113,9 +113,37 @@ Run in WSL Debian (`docker compose` v5.1.4, `docker rollout` v0.14).
 | shellcheck (`koalaman/shellcheck:stable`, `-S style`) on `compose.sh lib.sh deploy.sh rollback.sh install-docker-rollout.sh smoke-rollout.sh ensure-app-key.sh` | clean |
 | `make help`, `make -n production-deploy|rollback|pull` | targets listed; missing `TAG` stops with exit 2 |
 
-## Phase 2 (to do once Docker is free)
+## Phase 2 results (`make smoke-rollout`, WSL Debian, one run, exit 0)
 
-Merge `main`, run `make smoke-rollout` in WSL, record request counts, status histograms and timings, fix what fails, and confirm the Traefik behaviour on `traefik:v3.8.2` (including that `docker logs --since <epoch.fraction>` works as used). Points to watch: `docker exec` of the pre-stop hook as user `app` with `cap_drop: ALL`, the `Host(smoke.localhost)` rule, the Compose `--no-recreate` scale with `depends_on required: false`, `docker compose run` with the `-e` override, duration of `queue-worker` recreation (70 s grace).
+`main` (Stage 03b) was merged without conflicts. The first run passed every check. The only fix was in the test script: the worktree's `.git` file points to a Windows path that WSL's git cannot read, so the snapshot of the tree falls back to `tar` with excludes when `git rev-parse` fails (`0f8d46a`).
+
+Traffic: pages (`/`, `/up`, `/documents`), assets named by the fetched HTML, fast uploads of `sample.pdf` (session cookie + CSRF) and slow uploads (`--limit-rate 60`, about 13 s in flight). Four concurrent loops, no keep-alive reuse between requests.
+
+**Scenario 1: smoke-a to smoke-b** (`deploy.sh` took 115 s; the rollout step started 10 s after the script, the app was replaced about 100 s later; 8 s baseline before and 15 s traffic after)
+
+| Window | Requests |
+|---|---|
+| before the deploy | 190 |
+| during the deploy | 2661 |
+| after the deploy | 349 |
+| total | 3200, **0 failed**, 0 x 502/503/504/000 |
+
+Status histogram: asset 200 x 746, html 200 x 373, page 200 x 515, `/up` 200 x 515, documents 200 x 515, upload-fast 201 x 257, upload-slow 201 x 11, page requests for the upload sessions 200 x 268. Uploads: 268 of 268 returned 201 (221 inside the deploy window); 10 slow uploads were in flight during the deploy and all returned 201. Slowest requests: upload-fast 3.6 s, upload-slow 13.3 s (the throttled one), asset/documents/up 0.8 s. Traefik's own access log showed no 502/503/504. Both stylesheets were referenced by pages during the test and both returned 200 afterwards; app, scheduler and queue-worker ran smoke-b; the old container was gone; `.deploy/current` was `smoke-b`; all 268 uploaded ids were in the listing.
+
+**Scenario 2: smoke-broken (never healthy)** (`deploy.sh` took 82 s and exited **9**; the 60 s health timeout is the bulk)
+
+| Window | Requests |
+|---|---|
+| before | 203 |
+| during | 1927 |
+| after | 260 |
+| total | 2390, **0 failed**, 0 x 502/503/504/000 |
+
+Uploads: 200 fast + 8 slow, all 201 (167 inside the window). The smoke-b app container was the same one as before (ID unchanged), no smoke-broken container remained, scheduler and queue-worker were not touched, `.deploy/current` stayed `smoke-b`, the page still named the smoke-b stylesheet, and all 476 uploaded documents (both scenarios) were listed.
+
+Release log of the run: `action=deploy tag=smoke-a ... previous=none`, then `action=deploy tag=smoke-b ... previous=smoke-a`. First deployment (images present, fresh volumes): 29 s from infra start to done, migrations ran once (4 migrations), no seeder. Drain pause was computed as 28 s. The Traefik behaviour (unhealthy or starting containers are not routed) was confirmed on `traefik:v3.8.2` by these results: the new container was never routed while starting, and the drained old one produced no 502/503. `docker logs --since <epoch.fraction>` worked as used (the Traefik 5xx check requires successful requests in the window, which it found). At the end of the run the smoke project, its volumes, the Traefik project, the network and the three images were removed; no other Compose project was touched.
+
+Not exercised by the smoke test: a registry pull (`SKIP_PULL=1`), TLS/ACME routing, `rollback.sh` end to end (it calls the same `deploy.sh --rollback` path), and a deployment with external MySQL/Redis.
 
 ## Commits
 
@@ -129,10 +157,11 @@ Merge `main`, run `make smoke-rollout` in WSL, record request counts, status his
 | `b386bab` | feat(deploy): add rollback through immutable image tags |
 | `f5480fc` | build(make): add production targets |
 | `246779a` | test(deploy): add rollout smoke test under continuous traffic |
-| next | build(deploy): mark deployment scripts executable |
-| next | docs(stage-07): add stage decisions draft |
-
-Phase 2 fixes will be listed here as separate commits.
+| `62e3abf` | build(deploy): mark deployment scripts executable |
+| `ac3805a` | docs(stage-07): add stage decisions draft |
+| `7761941` | merge of `main` (Stage 03b) |
+| `0f8d46a` | fix(deploy): copy the tree for the smoke build when git is unusable |
+| next | docs(stage-07): record the smoke test results |
 
 ## Known limitations
 
@@ -140,4 +169,4 @@ Phase 2 fixes will be listed here as separate commits.
 - The drain pause does not cover requests longer than 53 s (Caddy's grace period ends them).
 - The `scheduler` is recreated, not rolled: a task that is running at that moment is stopped with the container and picked up by the next minute, protected by Redis locks.
 - The database is never rolled back (see above).
-- Phase 1 did not run any container; nothing in this file about runtime behaviour is verified yet except what the validation table lists.
+- Runtime behaviour is verified only by the one smoke run above (Docker Desktop, WSL, one host).

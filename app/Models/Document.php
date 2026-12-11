@@ -6,9 +6,11 @@ use App\Enums\DeletionReason;
 use App\Enums\DocumentType;
 use App\Support\Timestamp;
 use Carbon\CarbonInterface;
+use Database\Factories\DocumentFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -31,7 +33,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 ])]
 class Document extends Model
 {
-    use HasUlids;
+    /** @use HasFactory<DocumentFactory> */
+    use HasFactory, HasUlids;
 
     /** Keep the microseconds of the timestamp(6) columns. */
     protected $dateFormat = 'Y-m-d H:i:s.u';

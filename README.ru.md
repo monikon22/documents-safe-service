@@ -35,8 +35,6 @@
 25. [Решение проблем](#troubleshooting)
 26. [Ограничения и компромиссы](#limitations)
 
-Блоки между комментариями `<!-- SYNC: stage-NN -->` и `<!-- /SYNC -->` описывают то, что на момент написания ещё не реализовано. Они составлены по контрактам из `decisions/IMPLEMENTATION_PLAN.md`, и перед релизом их нужно сверить с кодом.
-
 <a id="purpose"></a>
 ## Назначение проекта
 
@@ -76,7 +74,7 @@
 | jQuery | 4.1.0 | AJAX и работа со страницей |
 | Playwright | 1.66.0 | E2E-тесты |
 | Node.js | 26.15.0 | только на этапе сборки образа |
-| PHPUnit, Larastan, Pint | PHPUnit 12.5, Larastan 3.16, Pint 1.32 | тесты, статический анализ (уровень 6), стиль |
+| PHPUnit, Paratest, Larastan, Pint | PHPUnit 13.5, Paratest 7.31, Larastan 3.16, Pint 1.32 | тесты, статический анализ (уровень 6), стиль |
 
 Почему predis, а не phpredis: расширение phpredis не собирается под PHP 8.6 (ошибка компиляции в `redis_cluster.c`), поэтому во всех шаблонах стоит `REDIS_CLIENT=predis`. Predis написан на PHP и обычно чуть медленнее, для этого проекта разница несущественна.
 
@@ -86,10 +84,6 @@
 ## Архитектура
 
 Все PHP-сервисы работают из одного образа. HTTP обслуживает только FrankenPHP: он отдаёт файлы из `public/` и передаёт остальные запросы воркеру Octane. Отдельного Nginx или PHP-FPM нет.
-
-<!-- SYNC: stage-04 -->
-
-На схеме показаны и Traefik (stage 07), и outbox relay (stage 04).
 
 ```mermaid
 flowchart LR
@@ -105,11 +99,10 @@ flowchart LR
     sched -- "outbox:relay" --> rmq["RabbitMQ"]
     rmq --> worker["queue-worker"]
     worker --> mysql
-    worker --> files
     worker --> smtp["SMTP или Mailpit"]
 ```
 
-<!-- /SYNC -->
+Traefik в стек не входит: он работает отдельно, а `app` только размечает себя метками (см. [Интеграция с Traefik](#traefik)).
 
 <a id="services"></a>
 ## Сервисы Docker
@@ -117,8 +110,8 @@ flowchart LR
 | Сервис | Где | Ответственность |
 |---|---|---|
 | `app` | всегда | Octane на FrankenPHP: страницы, JSON API, статика. Публикует хешированные ассеты в общий том. Единственный сервис с `build:` |
-| `scheduler` | всегда | `php artisan schedule:work`: каждую минуту `documents:cleanup` |
-| `queue-worker` | всегда | потребитель RabbitMQ, отправка писем |
+| `scheduler` | всегда | `php artisan schedule:work`: `documents:cleanup` каждую минуту и `outbox:relay` каждые 10 секунд |
+| `queue-worker` | всегда | `rabbitmq:consume`, отправка писем |
 | `rabbitmq` | всегда | официальный образ `rabbitmq:4.4.1-management-alpine`, данные в томе |
 | `mysql` | профиль `internal-dbs` | `mysql:9.7.4`, utf8mb4 / `utf8mb4_0900_ai_ci` |
 | `redis` | профиль `internal-dbs` | `redis:8.12.2-alpine`, AOF, обязательный пароль |
@@ -126,7 +119,7 @@ flowchart LR
 | `mailpit` | staging | приём почты, веб-интерфейс и API |
 | `tests` | профиль `tests`, staging | контейнер для lint, анализа и тестов (цель `dev`, без bind mount) |
 
-`app`, `scheduler`, `queue-worker` и `init` работают из одного образа. Секция `build:` есть только у `app`, остальные берут образ `${APP_IMAGE}:${IMAGE_TAG}`, поэтому `docker compose build` собирает его один раз. Контейнеры работают от пользователя `app` (UID 1000) с `cap_drop: ALL` и `no-new-privileges`. Порты MySQL, Redis и RabbitMQ наружу не публикуются. В staging на `127.0.0.1` открыты только приложение, Mailpit и интерфейс RabbitMQ.
+`app`, `scheduler`, `queue-worker` и `init` работают из одного образа. Секция `build:` есть только у `app`, остальные берут образ `${APP_IMAGE}:${IMAGE_TAG}`, поэтому `docker compose build` собирает его один раз. Контейнеры работают от пользователя `app` (UID 1000) с `cap_drop: ALL` и `no-new-privileges`. Порты MySQL, Redis и RabbitMQ наружу не публикуются. В staging на `127.0.0.1` открыты только приложение, Mailpit и интерфейс RabbitMQ. Health check у `scheduler` и `queue-worker` проверяет, что нужный процесс жив, у `app` проверяет `/health`.
 
 Цели Dockerfile: `base` (FrankenPHP и расширения) → `vendor` (Composer без dev-пакетов) → `assets` (Node, сборка Vite) → `app` (production-образ без Node и dev-инструментов). Цель `dev` добавляет dev-зависимости и тесты. Слои с зависимостями зависят только от lock-файлов, поэтому правка кода не запускает повторную установку пакетов. В образ не попадают `.env`-файлы и секреты (`.dockerignore`).
 
@@ -160,16 +153,10 @@ flowchart LR
 
 MySQL не может откатить файловую систему или брокер, поэтому порядок такой: сначала запись о намерении в базе, потом файл, потом, независимо от запроса, публикация события из outbox.
 
-<!-- SYNC: stage-03b -->
-
-За один запуск `documents:cleanup` обрабатывает одну пачку из `CLEANUP_BATCH_SIZE` просроченных файлов (обычно 100), затем столько же строк для повторного удаления. Если просрочек в минуту больше, очередь физической очистки растёт. Stage 03b меняет это поведение на цикл пачек в пределах времени, меньшего интервала расписания.
-
-<!-- /SYNC -->
+За один запуск `documents:cleanup` сначала разбирает одну пачку строк, которые нужно удалить повторно (`deleted_at IS NOT NULL AND purged_at IS NULL`), потом берёт просроченные файлы пачками по `CLEANUP_BATCH_SIZE` (по умолчанию 100) и продолжает, пока просрочки не кончатся или не выйдет бюджет `CLEANUP_TIME_BUDGET_SECONDS` (по умолчанию 45 секунд, меньше интервала расписания). Бюджет 0 даёт одну пачку, `--budget` переопределяет его для ручного запуска. Всё, что не успело попасть в бюджет, ждёт следующего запуска.
 
 <a id="notifications"></a>
 ## Уведомления через RabbitMQ
-
-<!-- SYNC: stage-04 -->
 
 Запрос на удаление ничего не знает о RabbitMQ и SMTP. Он только записывает событие в outbox, поэтому недоступность брокера или почтового сервера не ломает удаление и не теряет уведомления.
 
@@ -179,9 +166,9 @@ sequenceDiagram
     participant C as Браузер или команда cleanup
     participant A as app / DocumentDeletionService
     participant DB as MySQL
-    participant R as outbox relay (scheduler)
+    participant R as outbox:relay (scheduler)
     participant Q as RabbitMQ, очередь notifications
-    participant W as queue-worker
+    participant W as queue-worker (rabbitmq:consume)
     participant M as Laravel Mail, Mailpit
 
     C->>A: DELETE /api/documents/:id или просрочка
@@ -190,11 +177,11 @@ sequenceDiagram
     A-->>C: 204
     loop каждые 10 секунд
         R->>DB: выбрать неопубликованные строки FOR UPDATE SKIP LOCKED
-        R->>Q: персистентное сообщение
+        R->>Q: персистентное сообщение (mandatory)
         Q-->>R: publisher confirm
         R->>DB: published_at
     end
-    alt брокер недоступен или нет confirm
+    alt брокер недоступен, nack, return или нет confirm
         R->>DB: attempts + 1, next_attempt_at по backoff, last_error
     end
     Q->>W: сообщение
@@ -204,23 +191,34 @@ sequenceDiagram
     W-->>Q: ack
     alt ошибка в задаче
         W-->>Q: повтор с задержкой 10, 30, 60, 120 с
-        Q->>Q: после 5 попыток в notifications.failed
+        Q->>Q: после 5 попыток в notifications.failed, строка в failed_jobs
     end
 ```
 
+Как событие идёт от удаления до письма:
+
+1. Событие попадает в `document_deletion_events` в той же транзакции, что и пометка об удалении. Либо есть обе записи, либо ни одной.
+2. `outbox:relay` запускает планировщик каждые 10 секунд. В одной транзакции он берёт готовые строки (`FOR UPDATE SKIP LOCKED`, не больше `OUTBOX_BATCH_SIZE`), публикует каждую задачей `SendDocumentDeletedNotification` в очередь `notifications` и ставит `published_at`. Если готовых строк нет, к брокеру он не обращается.
+3. Publisher confirms даёт класс `App\Queue\ConfirmingRabbitMQQueue`: он переводит канал в confirm-режим и публикует с флагом `mandatory`. Ошибкой публикации считаются `nack`, возврат неотмаршрутизированного сообщения и отсутствие подтверждения за `RABBITMQ_CONFIRM_TIMEOUT` (5 секунд). Тем же путём идут и отложенные повторы.
+4. При ошибке публикации пачка прерывается на первой же строке. У неё растёт `attempts`, а `next_attempt_at` сдвигается на 5, 10, 20, 40, 80, 160 секунд и дальше на 300. В `last_error` записывается причина, а в лог уходит ошибка `outbox.publish_failed`. Остальные строки ждут следующего запуска. Событие не отбрасывается при любом числе попыток.
+5. Очереди создаёт `php artisan messaging:setup`: durable `notifications.failed` и durable `notifications`, у которой dead-letter ведёт в `notifications.failed`. Команду запускает `queue-worker` перед стартом, а relay проверяет топологию перед первой публикацией. Очереди обычные (classic), не quorum: брокер один, и репликация ему ничего не даёт, а повторы и dead-letter построены на dead-lettering. Сообщения персистентные.
+6. `queue-worker` выполняет `php artisan messaging:setup && exec php artisan rabbitmq:consume rabbitmq --queue=notifications --tries=5 --timeout=60 --max-time=3600 --sleep=1 --prefetch-count=1`. `--prefetch-count=1` оставляет в воркере не больше одного неподтверждённого сообщения. Раз в час `--max-time` завершает процесс, Compose его перезапускает, и это ограничивает рост памяти. На SIGTERM воркер заканчивает текущую задачу, подтверждает её и выходит с кодом 0.
+7. Задача проверяет `event_id` в `notification_deliveries`, отправляет письмо через Laravel Mail (SMTP, таймаут `MAIL_TIMEOUT`, по умолчанию 20 секунд) и записывает `event_id`. Уже обработанное событие пропускается и подтверждается.
+8. `SendDocumentDeletedNotification` делает до 5 попыток с паузами 10, 30, 60 и 120 секунд. После пятой неудачи сообщение уходит в `notifications.failed`, в `failed_jobs` появляется строка, а в логе ошибка `notifications.failed` с id события и документа. Задача, не уложившаяся в 45 секунд, падает сразу и повторов не получает, контейнер после этого перезапускается. Событие с неизвестной схемой или без `event_id` уходит в dead-letter сразу: повтором его не починить. Пустой или неверный `NOTIFICATION_EMAIL` даёт явную ошибку и те же повторы.
+
 Что гарантируется:
 
-- Событие появляется в `document_deletion_events` в той же транзакции, что и пометка о удалении. Запись и событие либо есть обе, либо нет ни одной.
-- `outbox:relay` публикует события из outbox с publisher confirms и отмечает `published_at` только после подтверждения брокера. При ошибке растёт `attempts`, а `next_attempt_at` сдвигается по экспоненциальному backoff с потолком. Публикация не бросает попыток: сбои пишутся в лог на уровне `error`.
-- Очередь `notifications` durable, сообщения персистентные, потребитель подтверждает их явным ack. Неудачная доставка повторяется до 5 раз с паузами 10, 30, 60 и 120 секунд, после чего сообщение попадает в durable-очередь `notifications.failed`.
-- Потребитель пропускает событие, если его `event_id` уже есть в `notification_deliveries`.
-- При SIGTERM воркер заканчивает текущую задачу и завершается с кодом 0.
+- От outbox до брокера доставка at-least-once. `published_at` ставится после подтверждения брокера. Если relay упал между подтверждением и коммитом, строка уйдёт повторно, но потребитель отбросит дубль по `event_id`.
+- От брокера до письма тоже at-least-once. Сообщение подтверждается после возврата из задачи, а письмо передаётся SMTP до записи `event_id`. Поэтому сбой между этими шагами или два потребителя, которые одновременно берут один дубль, могут отправить письмо дважды. Ровно одного письма система не обещает.
+- Порядок после повторов не гарантируется, и он здесь не нужен.
+- Брокер недоступен: загрузка и удаление отвечают как обычно, `/health` остаётся `ok` (RabbitMQ в нём не участвует), события ждут в outbox и уходят, когда брокер вернётся. Проверено на staging: при остановленном RabbitMQ `DELETE` ответил 204 за 31 мс, relay писал `outbox.publish_failed` с растущей паузой, после запуска брокера письмо пришло.
+- Почтовый сервер недоступен: задача повторяется по расписанию из пункта 8, потом попадает в `notifications.failed`.
 
-Гарантия доставки: at-least-once от outbox до письма. Если воркер упал после отправки письма, но до записи в `notification_deliveries`, событие придёт повторно и письмо будет отправлено ещё раз. Ровно одного письма система не обещает. Адрес получателя берётся из `NOTIFICATION_EMAIL`, пустое значение вызывает явную ошибку в логе.
+Проверено на staging: relay тикает каждые 10 секунд, включая смену минуты; письма о ручном и автоматическом удалении пришли в Mailpit в ту же секунду; при `NOTIFICATION_EMAIL=not-an-address` в настоящем воркере попытки шли в +10, +30, +60 и +120 секунд, после пятой сообщение оказалось в `notifications.failed`, строка в `failed_jobs`. SIGTERM во время задачи даёт завершение задачи и подтверждение, SIGKILL возвращает сообщение в очередь.
 
-Параметры, которые можно менять: `RABBITMQ_QUEUE`, `RABBITMQ_CONFIRM_TIMEOUT`, `OUTBOX_BATCH_SIZE`. В `docker-compose.yml` потребитель запускается командой `php artisan rabbitmq:consume rabbitmq --queue=notifications --tries=5 --timeout=60 --max-time=3600 --sleep=1`. Раз в час процесс завершается сам, Compose его перезапускает, и это ограничивает рост памяти.
+Параметры: `RABBITMQ_QUEUE`, `RABBITMQ_CONFIRM_TIMEOUT`, `RABBITMQ_HEARTBEAT`, `OUTBOX_BATCH_SIZE`, а также `RABBITMQ_CONNECTION_TIMEOUT` и `MAIL_TIMEOUT` (их нет в `.env.example`).
 
-<!-- /SYNC -->
+Известное ограничение. Библиотека `laravel-queue-rabbitmq` 15.0.2 не работает с Laravel 13.46: её собственный цикл потребителя падает на первом сообщении с `ArgumentCountError`, потому что Laravel 13 изменил API Worker, а более новой версии библиотеки нет. Поэтому потребитель запускает `App\Queue\RabbitMQConsumer`, тот же цикл на текущем API. Класс подменяет привязку `rabbitmq.consumer` в `AppServiceProvider`, и его нужно удалить, когда библиотека догонит Laravel.
 
 <a id="staging"></a>
 ## Установка staging
@@ -275,29 +273,29 @@ wsl -d Debian -- bash -lc 'cd "/mnt/c/Users/me/my projects/documents-safe-servic
 <a id="production"></a>
 ## Установка production
 
-<!-- SYNC: stage-07 -->
+Production запускается из образа, опубликованного в GHCR, за уже работающим внешним Traefik. Собирать образ на сервере не нужно.
 
-Production запускается из образа, опубликованного в GHCR, за уже работающим внешним Traefik. Сборка на сервере не нужна.
-
-Требования: Docker с Compose v2, плагин [`docker-rollout`](https://github.com/wowu/docker-rollout) v0.14, внешний Traefik с Docker-провайдером и общей сетью, MySQL и Redis (внешние или профиль `internal-dbs`).
+Что понадобится: Docker с Compose v2, bash, GNU make, плагин [`docker-rollout`](https://github.com/wowu/docker-rollout) v0.14, внешний Traefik с Docker-провайдером и общей сетью, MySQL и Redis (внешние или профиль `internal-dbs`).
 
 ```bash
 cp .env.example .env
-# заполните все значения CHANGE_ME, укажите APP_IMAGE, IMAGE_TAG, APP_URL, TRAEFIK_* и NOTIFICATION_EMAIL
+# заполните значения CHANGE_ME: пароли, APP_URL, SMTP, NOTIFICATION_EMAIL, TRAEFIK_*
+# APP_IMAGE=ghcr.io/monikon22/documents-safe-service-app
+# IMAGE_TAG=sha-<полный SHA коммита> или номер релиза без v, например 1.2.3
 make install-rollout
 make production
 ```
 
-`make production` проверяет `.env` и Compose-конфигурацию, генерирует пустой `APP_KEY` на месте, запускает недостающую инфраструктуру и приложение. Production-сервис `app` не публикует порты и не имеет фиксированного `container_name`: это требование `docker rollout`. Миграции выполняются отдельным шагом (`make production-migrate`), сидер на production не запускается никогда.
+В `.env.example` у `APP_IMAGE` стоит заглушка `ghcr.io/OWNER/documents-safe-app`. Для образов этого репозитория укажите `ghcr.io/monikon22/documents-safe-service-app`.
 
-Образ закрепляется неизменяемым тегом (релиз или SHA коммита), а не `latest`. Подробности процедуры выкатки и отката в разделе [Обновление и откат образов](#updating).
+`make install-rollout` скачивает `docker-rollout` v0.14 по закреплённому адресу и сверяет SHA-256, повторный запуск ничего не меняет. `make production` заполняет пустой `APP_KEY` (существующий не перезаписывается) и запускает `scripts/deploy.sh`. Первый запуск идёт тем же путём, что и обычная выкатка: `docker rollout` просто запускает сервис, если контейнеров ещё нет. Скрипт скачивает образ, проверяет его метки, поднимает инфраструктуру, один раз выполняет миграции и запускает приложение (шаги описаны в разделе [Обновление и откат образов](#updating)). Вручную миграции запускает `make production-migrate`, сидер на production не запускается никогда. Production-сервис `app` не публикует порты и не имеет фиксированного `container_name`: этого требует `docker rollout`.
 
-<!-- /SYNC -->
+Образ закрепляется неизменяемым тегом, а не `latest`: `latest` скрипт отвергает. Состояние смотрят командами `make production-status` и `make production-logs SERVICE=app`.
 
 <a id="make-targets"></a>
 ## Команды make
 
-Список с описаниями выводит `make help`. Переменные, которые можно переопределять: `STAGING_ENV_FILE`, `PROD_ENV_FILE`, `STAGING_PROJECT`, `PROD_PROJECT`, `IMAGE_TAG`, `TEST_IMAGE`, `SERVICE` (для логов). Пример: `make staging-logs SERVICE=queue-worker`.
+Список с описаниями выводит `make help`. Переменные, которые можно переопределять: `STAGING_ENV_FILE`, `PROD_ENV_FILE`, `STAGING_PROJECT`, `PROD_PROJECT`, `IMAGE_TAG`, `TAG`, `TEST_IMAGE`, `TEST_PROCESSES`, `E2E_SCOPE`, `LOG_DIR` и `SERVICE` (для логов). Пример: `make staging-logs SERVICE=queue-worker`.
 
 | Цель | Что делает |
 |---|---|
@@ -312,41 +310,31 @@ make production
 | `make staging-status` | показывает сервисы и их состояние |
 | `make staging-migrate` | выполняет миграции |
 | `make staging-seed` | выполняет идемпотентный `StagingSeeder` |
-| `make test-image` | собирает образ для тестов (цель `dev`) |
-| `make test-unit` | unit-тесты |
-| `make test-integration` | Feature- и Integration-тесты на MySQL (`documents_test`) |
-| `make test` | сборка образа, unit и integration |
-| `make lint` | `pint --test` |
-| `make analyse` | PHPStan (Larastan) |
-| `make ci` | локальный CI: lint, analyse, unit, integration |
-
-<!-- SYNC: stage-06 -->
-
-| Цель | Что делает |
-|---|---|
-| `make test-e2e` | полный набор Playwright-тестов в контейнере на сети staging |
-| `make test-e2e-affected` | только затронутые изменениями спеки (см. [выбор затронутых E2E-тестов](#e2e-affected)) |
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-07 -->
-
-| Цель | Что делает |
-|---|---|
-| `make production` | подготавливает и запускает production |
-| `make production-deploy` | выкатка новой версии без простоя (`docker rollout`) |
-| `make production-rollback TAG=<tag>` | откат на опубликованный тег или SHA |
-| `make production-pull` | скачивает образы из GHCR |
-| `make production-stop` | останавливает production |
+| `make staging-verify` | проверяет миграции, строки сидера и готовность запущенного стека |
+| `make staging-collect-logs` | пишет логи сервисов в `LOG_DIR` (по умолчанию `staging-logs`), значения секретов заменяет на `***` |
+| `make install-rollout` | устанавливает закреплённую версию плагина `docker-rollout` (проверяет SHA-256) |
+| `make production-key` | заполняет пустой `APP_KEY` в env-файле production, существующий не трогает |
+| `make production` | первый запуск: проверки, образ, инфраструктура, миграции, приложение |
+| `make production-deploy TAG=<тег>` | выкатка новой версии без простоя (`docker rollout`) |
+| `make production-rollback TAG=<тег>` | откат на опубликованный тег, базу не откатывает |
+| `make production-pull` | скачивает образ приложения из GHCR |
+| `make production-stop` | останавливает и удаляет контейнеры production, тома остаются |
 | `make production-logs` | логи контейнеров |
 | `make production-status` | состояние сервисов |
-| `make production-migrate` | миграции на production |
-| `make install-rollout` | устанавливает закреплённую версию плагина `docker-rollout` |
-| `make smoke-rollout` | smoke-тест выкатки под непрерывной нагрузкой |
+| `make production-migrate` | миграции на production (сидеры никогда) |
+| `make smoke-rollout` | smoke-тест выкатки под непрерывной нагрузкой с локальным Traefik |
+| `make test-image` | собирает образ для тестов (цель `dev`) |
+| `make test-unit` | unit-тесты |
+| `make test-integration` | Feature- и Integration-тесты на MySQL, параллельно |
+| `make test-e2e` | полный набор Playwright на staging (пока без спеков) |
+| `make test-e2e-affected` | только спеки, затронутые изменениями (см. [выбор затронутых E2E-тестов](#e2e-affected)) |
+| `make test` | образ, unit, integration и полный E2E |
+| `make lint` | `pint --test` |
+| `make analyse` | PHPStan (Larastan) |
+| `make audit` | `composer audit` и `npm audit` (нужна сеть) |
+| `make ci` | локальный CI: lint, analyse, unit, integration, затронутые E2E (`E2E_SCOPE=full` для всех) |
 
 Сложная логика лежит в `scripts/*.sh`: они завершаются с понятными кодами, не требуют ввода и не печатают секреты.
-
-<!-- /SYNC -->
 
 <a id="databases"></a>
 ## Внешние базы данных и профиль internal-dbs
@@ -401,6 +389,7 @@ Laravel и Octane:
 | `FILE_RETENTION_SECONDS` | `86400` | срок хранения |
 | `DOCUMENTS_PER_PAGE` | `10` | размер страницы списка |
 | `CLEANUP_BATCH_SIZE` | `100` | размер пачки очистки |
+| `CLEANUP_TIME_BUDGET_SECONDS` | `45` | сколько секунд один запуск очистки обрабатывает пачки |
 | `OUTBOX_BATCH_SIZE` | `100` | размер пачки публикации из outbox |
 | `UPLOAD_RATE_LIMIT_PER_MINUTE` | `30` | загрузок в минуту с одного IP |
 | `DOCX_MAX_ENTRIES` | `1000` | лимит записей в DOCX |
@@ -430,6 +419,7 @@ RabbitMQ и почта:
 | `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | `documents`, `CHANGE_ME` | учётная запись |
 | `RABBITMQ_VHOST`, `RABBITMQ_QUEUE` | `/`, `notifications` | vhost и очередь |
 | `RABBITMQ_HEARTBEAT`, `RABBITMQ_CONFIRM_TIMEOUT` | `30`, `5` | heartbeat и ожидание publisher confirm, секунды |
+| `RABBITMQ_CONNECTION_TIMEOUT`, `MAIL_TIMEOUT` | `3`, `20` | таймаут подключения к брокеру и таймаут SMTP, секунды (в `.env.example` нет) |
 | `NOTIFICATION_EMAIL` | `CHANGE_ME@example.com` | получатель уведомлений |
 | `MAIL_MAILER`, `MAIL_HOST`, `MAIL_PORT` | `smtp`, `smtp.example.com`, `587` | SMTP (staging: `mailpit`, `1025`) |
 | `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SCHEME` | `CHANGE_ME`, `CHANGE_ME`, `null` | `smtps` для неявного TLS на порту 465 |
@@ -482,47 +472,39 @@ Mailpit входит в staging и принимает всю исходящую 
 
 Реальной отправки наружу в staging нет. Адрес получателя задаётся `NOTIFICATION_EMAIL` (в staging `admin@documents-safe.test`).
 
-<!-- SYNC: stage-04 -->
-
 Проверка всей цепочки: очистите ящик (`curl -s -X DELETE http://127.0.0.1:8025/api/v1/messages`), удалите файл кнопкой на странице http://127.0.0.1:8080/documents и посмотрите письма (`curl -s http://127.0.0.1:8025/api/v1/messages`).
 
-Через несколько секунд в ящике появляется письмо с именем файла, причиной (`manual` или `expired`) и временем загрузки и удаления. Просрочку без ожидания суток вызывают служебные эндпоинты staging: `POST /_testing/documents/<id>/expire` и `POST /_testing/cleanup`. Если RabbitMQ был остановлен, письмо придёт после его запуска.
-
-<!-- /SYNC -->
+Письмо приходит через несколько секунд, потому что relay работает раз в 10 секунд. Сразу после старта стека планировщик может молчать до минуты. В теме письма `Document deleted: <имя файла>`, в теле имя файла, причина (`Deleted manually` или `Expired: the retention period ended and the document was removed automatically`), время загрузки и удаления в UTC, id документа и id события. Просрочку без ожидания суток вызывают служебные эндпоинты staging: `POST /_testing/documents/<id>/expire` и `POST /_testing/cleanup`. Если RabbitMQ был остановлен, письмо придёт после его запуска.
 
 <a id="traefik"></a>
 ## Интеграция с Traefik
 
-<!-- SYNC: stage-07 -->
+Приложение рассчитано на работу за уже существующим внешним Traefik. Метки Docker-провайдера стоят только на сервисе `app`, а Traefik идёт прямо во FrankenPHP на порт 8000: другого веб-сервера в стеке нет. Настраивается всё переменными `TRAEFIK_ENABLED`, `TRAEFIK_ROUTER_NAME`, `TRAEFIK_DOMAIN`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINTS`, `TRAEFIK_TLS_ENABLED`, `TRAEFIK_CERT_RESOLVER`.
 
-Приложение рассчитано на работу за уже существующим внешним Traefik. Метки Docker-провайдера навешиваются на сервис `app`, а настраивается всё переменными `TRAEFIK_ENABLED`, `TRAEFIK_ROUTER_NAME`, `TRAEFIK_DOMAIN`, `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINTS`, `TRAEFIK_TLS_ENABLED`, `TRAEFIK_CERT_RESOLVER`.
-
-Compose не умеет условную интерполяцию, поэтому метки лежат в отдельных override-файлах, а Makefile выбирает нужные по значениям из env: `docker-compose.traefik.yml` (метки и внешняя сеть), `docker-compose.traefik-tls.yml` (HTTPS), `docker-compose.traefik-acme.yml` (HTTPS с автоматическим сертификатом). При `TRAEFIK_ENABLED=false` внешняя сеть не нужна, так что локальный и staging-запуск работают без Traefik.
+Compose не умеет условную интерполяцию, поэтому метки лежат в отдельных override-файлах, а нужные из них по значениям env-файла добавляет `scripts/compose.sh` (только для production): `docker-compose.traefik.yml` (метки роутера и сервиса, внешняя сеть `TRAEFIK_NETWORK`), `docker-compose.traefik-tls.yml` (`tls=true`) и `docker-compose.traefik-acme.yml` (`tls.certresolver`). Какие файлы подключаются в каком режиме, показывает таблица в разделе [Настройка TLS](#tls). При `TRAEFIK_ENABLED=false` (по умолчанию) внешняя сеть не нужна, поэтому staging и локальный запуск работают без Traefik. Конфигурацию, наличие внешней сети и выбранный режим проверяет `bash scripts/compose.sh production --preflight`.
 
 Что важно для работы за прокси:
 
 - Production `app` не публикует порты, трафик идёт только через Traefik в сети `TRAEFIK_NETWORK`.
 - Laravel доверяет `X-Forwarded-*` только адресам из `TRUSTED_PROXIES`. Сузьте значение до подсети сети Traefik, если она известна.
-- Traefik отправляет трафик на healthy-контейнеры. Healthcheck `app` проверяет `/health` и падает, когда в контейнере создан файл `/tmp/drain`. На этом строится вывод старого контейнера из ротации при выкатке.
+- Docker-провайдер Traefik не направляет трафик на контейнер, пока его health check не `healthy`, и убирает контейнер из ротации, как только статус перестаёт быть `healthy`. Healthcheck `app` проверяет `/health` и падает, когда в контейнере создан файл `/tmp/drain`. На этом строится вывод старого контейнера при выкатке. Не включайте `providers.docker.allowEmptyServices` в расчёте на то, что unhealthy-контейнеры останутся в ротации, и не отключайте `providers.docker.watch`.
 
-<!-- /SYNC -->
+Nginx. В стеке его нет, это выбор владельца проекта. FrankenPHP построен на Caddy, поэтому Caddy сам отдаёт статику: запрос к JS или CSS не доходит до PHP и не занимает воркеры Octane. Nginx между Traefik и приложением добавил бы ещё один прокси на пути запроса и ещё один образ, который нужно собирать и выкатывать вместе с приложением. Тому, кто разворачивает приложение, Nginx или Apache никто не запрещает. Совет владельца проекта: поднять Traefik отдельным проектом docker compose, а если на сервере уже работает внешний Nginx или Apache, пробросить им порт Traefik. Traefik сам направит трафик на нужный контейнер приложения.
 
 <a id="tls"></a>
 ## Настройка TLS
 
-<!-- SYNC: stage-07 -->
+TLS завершается на Traefik, внутри FrankenPHP слушает обычный HTTP на порту 8000 и сертификаты не запрашивает (`auto_https off`). Режим выбирают переменные env-файла, а нужные override-файлы добавляет `scripts/compose.sh`. Поддерживаются три режима:
 
-TLS завершается на Traefik, внутри FrankenPHP слушает обычный HTTP на порту 8000 и сертификаты не запрашивает (`auto_https off`). Поддерживаются три режима:
+| Режим | Переменные | Файлы поверх `docker-compose.yml` |
+|---|---|---|
+| HTTP без TLS | `TRAEFIK_ENABLED=true`, `TRAEFIK_TLS_ENABLED=false`, `TRAEFIK_CERT_RESOLVER` пусто | `docker-compose.traefik.yml` |
+| HTTPS с готовым сертификатом | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER` пусто | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml` |
+| HTTPS с автоматическим сертификатом (ACME) | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER=<имя резолвера из конфигурации Traefik>` | `docker-compose.traefik.yml`, `docker-compose.traefik-tls.yml`, `docker-compose.traefik-acme.yml` |
 
-| Режим | Переменные |
-|---|---|
-| HTTP без TLS | `TRAEFIK_TLS_ENABLED=false`, `TRAEFIK_CERT_RESOLVER` пусто |
-| HTTPS с готовым сертификатом | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER` пусто |
-| HTTPS с автоматическим сертификатом (ACME) | `TRAEFIK_TLS_ENABLED=true`, `TRAEFIK_ENTRYPOINTS=websecure`, `TRAEFIK_CERT_RESOLVER=<имя резолвера из конфигурации Traefik>` |
+Метка с резолвером добавляется только в режиме ACME. Для HTTPS также поставьте `OCTANE_HTTPS=true` и `APP_URL=https://…`, чтобы Laravel строил ссылки со схемой https. Резолвер без `TRAEFIK_TLS_ENABLED=true` или значение `TRAEFIK_*_ENABLED`, отличное от `true` и `false`, скрипт не игнорирует: он останавливается с сообщением.
 
-Метки с резолвером добавляются только в режиме ACME. Для HTTPS также поставьте `OCTANE_HTTPS=true` и `APP_URL=https://…`, чтобы Laravel строил ссылки со схемой https.
-
-<!-- /SYNC -->
+Что проверено: `bash scripts/compose.sh production --preflight` собирает конфигурацию во всех режимах (Traefik выключен, HTTP, TLS, ACME, каждый с профилем `internal-dbs` и без него), а в режиме ACME метки объединяются в ожидаемый набор. Что не проверялось: выпуск сертификата и маршрутизация по TLS на настоящем Traefik с ACME. Работу за Traefik в режиме HTTP подтверждает smoke-тест выкатки (см. [Обновление и откат образов](#updating)).
 
 <a id="assets"></a>
 ## Версионирование и кеширование фронтенда
@@ -554,25 +536,38 @@ make test-unit          # unit, сервисы не нужны
 make test-integration   # Feature и Integration на MySQL, Redis и RabbitMQ staging-стека
 make lint               # pint --test
 make analyse            # phpstan, уровень 6
-make test               # образ один раз, затем unit и integration
-make ci                 # образ один раз, затем lint, analyse, unit, integration
+make test-e2e           # полный набор Playwright на staging
+make test-e2e-affected  # только затронутые спеки
+make test               # образ один раз, затем unit, integration и полный E2E
+make ci                 # образ один раз, затем lint, analyse, unit, integration и затронутые E2E
 ```
 
-Агрегатные цели (`test`, `ci`) собирают тестовый образ один раз и передают дальше `SKIP_BUILD=1`. Запускайте их без `-j`: образ должен появиться до первого шага. Имя образа задаётся `TEST_IMAGE` (по умолчанию `documents-safe-dev:local`).
+Агрегатные цели (`test`, `ci`) собирают тестовый образ один раз и передают дальше `SKIP_BUILD=1`. Запускайте их без `-j`: образ должен появиться до первого шага. Имя образа задаётся `TEST_IMAGE` (по умолчанию `documents-safe-dev:local`). `make test` и `make ci` оставляют стек staging запущенным, как и `make staging`. `E2E_SCOPE=full make ci` гоняет полный E2E вместо затронутых спеков.
 
 Тесты не трогают данные staging: они работают в базе `documents_test` (создаётся скриптом `docker/mysql/init/01-test-database.sql` при первой инициализации тома MySQL) и в базе Redis номер 15, кеш и сессии в них хранятся в памяти, очередь синхронная. Тесты, которым нужны брокер или Redis, используют настоящие сервисы стека.
 
-<!-- SYNC: stage-03b -->
+Параллельный запуск. Feature и Integration идут через `php artisan test --parallel --processes=${TEST_PROCESSES:-2}` на paratest 7.31 и PHPUnit 13.5, Unit остаётся последовательным. Каждый процесс работает в своей базе `documents_test_test_N` (права на `documents_test%` выдаёт `docker/mysql/init/01-test-database.sql`). Процессов по умолчанию два, а не число ядер: каждый загружает приложение и выполняет `migrate:fresh` в своей базе, а MySQL выполняет эту DDL по очереди. Меняется переменной: `TEST_PROCESSES=4 make test-integration`, `1` значит последовательно. Замер одних тестов на 16 ядрах: 2 процесса 2,5–2,8 с, 3 процесса 3,1–3,3 с, 4 процесса 3,3–3,8 с, последовательно 3,5 с, 8 процессов 11,6–12,0 с, 16 процессов 7,8–9,7 с. Сейчас выигрыш около секунды на 92 тестах и растёт вместе с набором. Тест гонки при удалении раньше ждал по 4 секунды на сценарий, теперь дочерние процессы стартуют по сигналу, и наборы сократились с 17 до примерно 5 секунд.
 
-Параллельный запуск: наборы Unit, Feature и Integration выполняются через `php artisan test --parallel` (число процессов по умолчанию равно числу ядер), каждому процессу достаётся своя база `documents_test_test_N`. Замеры времени `make lint`, `make analyse`, `make test-unit`, `make test-integration` и `make ci` на холодном и тёплом кеше берутся из `decisions/STAGE_03B_DECISIONS.md`.
+Время, секунды (WSL поверх Docker Desktop, 16 ядер, замеры шумные, не все ячейки перемерялись; до появления E2E-шага в `make ci`):
 
-<!-- /SYNC -->
+| Цель | До, тёплый кеш | После, тёплый кеш |
+|---|---|---|
+| `make lint` | 8,9 | 7,2 (2,9 при готовом образе) |
+| `make analyse` | 14,3 | 11,3 (6,5 при готовом образе) |
+| `make test-unit` | 10,0 | 7,6 (2,6 при готовом образе) |
+| `make test-integration` | 28,4 | около 10 |
+| `make ci` | 65,1 (холодный 101,9) | 42,2 |
 
-<!-- SYNC: stage-06 -->
+Подробности и объяснения: [`decisions/STAGE_03B_DECISIONS.md`](decisions/STAGE_03B_DECISIONS.md). Как писать тесты, которые безопасно идут параллельно, описано в [`AGENTS.md`](AGENTS.md): база по номеру процесса, суффиксы общих ресурсов, никаких фиксированных `sleep`.
 
-E2E-тесты на Playwright (`make test-e2e`, `make test-e2e-affected`) работают в контейнере с образом `mcr.microsoft.com/playwright:v1.66.0-noble` в сети staging. Они покрывают навигацию, загрузку PDF и DOCX с прогрессом, ошибки валидации, список, удаление с подтверждением и отменой, автоматическое истечение, пагинацию, адаптивность и письма в Mailpit через настоящие RabbitMQ и consumer. Ожидание суток не нужно: просрочку создают эндпоинты `/_testing/*`. Полный набор запускается в Chromium, Firefox и WebKit, ночной прогон проходит все три.
+Каркас E2E на Playwright готов, но самих E2E-спеков в репозитории пока нет. Каталог `tests/e2e/specs/` пуст: владелец проекта решил выпустить первую версию без спеков и написать их последним этапом. Поэтому E2E-покрытия у проекта сейчас нет. Что уже сделано:
 
-<!-- /SYNC -->
+- `playwright.config.ts`: проекты `chromium`, `firefox`, `webkit` и `mobile-chromium` (Pixel 7), 60 секунд на тест, два повтора только при `CI`, отчёты `playwright-report/` и `test-results/junit.xml`;
+- образ-раннер `tests/e2e/Dockerfile` на `mcr.microsoft.com/playwright:v1.66.0-noble` и сервис `e2e` в `docker-compose.test.yml`;
+- типизированные хелперы `tests/e2e/support/`: клиент API документов, служебные `/_testing/*`, клиент Mailpit с ожиданием письма по условию, общий `test` с фикстурами;
+- `make test-e2e` (поднимает staging, ждёт первый тик планировщика, проверяет типы, запускает Playwright с `--pass-with-no-tests`, копирует отчёты) и `make test-e2e-affected`.
+
+Сейчас прогон с нулём спеков проверяет только то, что стек поднимается, хелперы компилируются и отчёты создаются. Хелперы проверены одноразовым спеком, который в репозиторий не попал: загрузка, список, удаление, просрочка и письмо в Mailpit через настоящие outbox, RabbitMQ и потребитель прошли во всех четырёх проектах. Планируемые сценарии описаны в `decisions/IMPLEMENTATION_PLAN.md`.
 
 <a id="e2e-affected"></a>
 ## Выбор затронутых E2E-тестов
@@ -609,7 +604,7 @@ printf 'resources/js/upload.js\n' | docker run --rm -i -v "$PWD:/app" -w /app no
   node scripts/e2e-affected.mjs --files - --format json
 ```
 
-Пока файлов спеков в репозитории нет, любой реальный запуск заканчивается режимом `full`: селектор считает отсутствие спеки дрейфом карты. Тесты самого селектора:
+Пока файлов спеков в репозитории нет, любой выбор, в котором есть хотя бы одна спека, заканчивается режимом `full`: селектор считает отсутствие спеки дрейфом карты. Правка только документации даёт `none`. Тесты самого селектора:
 
 ```bash
 docker run --rm -v "$PWD:/app" -w /app node:26.15.0-alpine \
@@ -619,40 +614,75 @@ docker run --rm -v "$PWD:/app" -w /app node:26.15.0-alpine \
 <a id="ci"></a>
 ## CI/CD
 
-<!-- SYNC: stage-08 -->
+Workflow `.github/workflows/ci.yml` запускается в четырёх случаях:
 
-Workflow `.github/workflows/ci.yml` запускается на `push`, `pull_request`, `workflow_dispatch` и по расписанию каждую ночь в `0 2 * * *` UTC. Для веток и PR действует `concurrency` с отменой устаревших запусков, для публикации образов отмены нет.
+- push в `main` и в теги `v*`;
+- `pull_request`;
+- каждую ночь в 02:00 UTC (`0 2 * * *`);
+- вручную (`workflow_dispatch`): на выбор объём E2E (`full` или `affected`) и браузеры (по умолчанию `chromium,firefox,webkit`).
 
-Задания, где это возможно, параллельны и вызывают те же цели make, что и локальная работа:
+Ветка без открытого pull request своего запуска не получает: иначе ветка с PR запускалась бы дважды. Права по умолчанию `contents: read`. Все actions закреплены по SHA коммита.
 
-1. checkout с историей, достаточной для выбора затронутых спеков;
-2. установка зависимостей с кешем;
-3. Pint и PHPStan (`make lint`, `make analyse`);
-4. unit и integration (`make test-unit`, `make test-integration`);
-5. сборка фронтенда и образов через Buildx, кеш GitHub Actions раздельно для `app` и `dev`;
-6. запуск staging, проверка миграций, сидера и `/health`;
-7. E2E: затронутые спеки на push и PR, полный кросс-браузерный набор ночью и по `workflow_dispatch`;
-8. отчёты, трассы, скриншоты и логи Compose как артефакты без секретов;
-9. публикация образа в GHCR только после успешных тестов и только не для PR;
-10. ночью дополнительно `composer audit`, `npm audit` и сканирование образа Trivy.
+```text
+quality, unit, integration, assets, build   стартуют вместе
+build   --> staging-e2e                      образ из build, стек staging, E2E
+build   --> security                         только ночью и вручную
+остальные, кроме security --> publish        только push в main и теги v*
+```
 
-CI использует тот же staging, что и локальная работа, и тот же образ для всех сервисов.
+| Задание | Что делает |
+|---|---|
+| `quality` | `make lint`, `make analyse` |
+| `unit` | `make test-unit` |
+| `integration` | `make test-integration`, потом `make staging-destroy` |
+| `assets` | `npm ci`, `npm run build`, проверка `public/build/manifest.json`, `npm run typecheck` |
+| `build` | собирает образ `app` один раз и сохраняет его как артефакт `app-image` (хранится 1 день) |
+| `staging-e2e` | загружает артефакт, проверяет id и метку `revision`, поднимает staging (`make staging`) из этого образа, `make staging-verify`, затем E2E, всегда `make staging-collect-logs` и `make staging-destroy` |
+| `security` | `make audit` (composer audit и npm audit) и Trivy по образу (только HIGH и CRITICAL, уязвимости без исправления игнорируются) |
+| `publish` | публикует тот же образ в GHCR (см. [Публикацию в GHCR](#ghcr)) |
 
-<!-- /SYNC -->
+Образ собирается один раз, тестируется и публикуется неизменным: между заданиями ходит только артефакт, до зелёных тестов в реестр ничего не попадает. `make staging-verify` проверяет, что `app`, `scheduler`, `queue-worker` и `init` запущены ровно из загруженного образа. Задания вызывают те же цели make, что и локальная работа, поэтому `make ci` повторяет конвейер на машине разработчика. Staging в CI такой же, как локальный, отличается только `STAGING_NO_BUILD=1`.
+
+E2E на push и pull request идёт в Chromium и выбирает только затронутые спеки (`make test-e2e-affected`, база сравнения: `origin/<base>` для PR и `github.event.before` для push). Ночью и при ручном запуске `full` идёт полный набор: по умолчанию в Chromium, Firefox и WebKit. Спеков пока нет, поэтому E2E-шаг проходит с нулём тестов: время уходит на сборку образа раннера, запуск стека и ожидание планировщика (до минуты).
+
+Ночью дополнительно работает задание `security`: `composer audit`, `npm audit` и сканирование образа Trivy. Оно не входит в условия `publish`: новая уязвимость может покраснить ночной запуск без единого изменения в коде, а несвязанный релиз из-за этого останавливаться не должен.
+
+Отмена устаревших запусков настроена по заданиям: новый push или обновление PR отменяет тесты предыдущего запуска, но не `publish` (у него своя группа без отмены), а ночные и ручные запуски не отменяются никогда.
+
+Первый запуск на GitHub (run 48836492350) упал на `make staging`: Compose 2.38.2 на раннере отвечает `has no healthcheck configured` для сервисов без health check в Compose-файле. Исправление: процессные health check у `scheduler` и `queue-worker`. Следующий запуск (run 48840754920, коммит `dae7396`) прошёл целиком, образ опубликован. Задание `security` в нём пропущено: оно работает только ночью и вручную.
+
+Когда CI не запускается. Изменения, которые затрагивают только `README*.md`, `decisions/**`, `docs/**`, `AGENTS.md` и `CLAUDE.md`, не запускают `push` и `pull_request` (`paths-ignore`). Если среди файлов push есть хоть один вне списка, конвейер идёт. Ночной и ручной запуски фильтрам путей не подчиняются. Для тегов `v*` фильтры путей GitHub не проверяет, поэтому тег запускает CI всегда; на практике это ещё не проверялось, потому что тегов пока нет.
+
+Второй способ: `[skip ci]` в конце темы коммита (`docs(readme): fix typo [skip ci]`). GitHub принимает также `[ci skip]`, `[no ci]`, `[skip actions]` и `[actions skip]`. При push из нескольких коммитов учитывается последний, поэтому метку ставят в последнем коммите. У pull request учитывается HEAD. Метка нужна для изменений, которых не знает `paths-ignore` (например, комментарий в скрипте), и никогда для кода, конфигурации, зависимостей, Dockerfile и workflow: для них тесты и сборка образа должны идти. Правило записано в [`AGENTS.md`](AGENTS.md).
+
+Что из этого следует:
+
+- Пропущенный запуск оставляет обязательные проверки в статусе Pending. Если для `main` включат защиту ветки и потребуют задания CI, pull request только с документацией нельзя будет смержить. Решения: не требовать CI для документации, пушить её прямо в `main` или добавить always-running workflow с теми же именами заданий. Защиты ветки пока нет, и поддельную зелёную проверку добавлять заранее не стали.
+- Пропущенный push не собирает и не публикует образ, поэтому у коммита с документацией нет тега `sha-<коммит>`. Выкатывайте релизный тег или SHA последнего коммита, который прошёл CI.
+- Ночной запуск следит за `main` независимо от пропусков: если `[skip ci]` по ошибке попал на коммит поверх сломанного кода, его найдёт следующая ночь.
 
 <a id="ghcr"></a>
 ## Публикация в GHCR
 
-<!-- SYNC: stage-08 -->
+Публикуется один собственный образ: `ghcr.io/<owner>/<repository>-app`, для этого репозитория `ghcr.io/monikon22/documents-safe-service-app` (имя в нижнем регистре). MySQL, Redis, RabbitMQ и Mailpit берутся из официальных образов и не переопубликовываются.
 
-Публикуется один собственный образ: `ghcr.io/<owner>/<repository>-app`. MySQL, Redis, RabbitMQ и Mailpit берутся из официальных образов и не переопубликовываются. Теги: SHA коммита (неизменяемый), семантическая версия, имя ветки и `latest` только для проверенных сборок основной ветки. Права `GITHUB_TOKEN` выдаются явно и минимально, а для pull request публикации и доступа к реестру нет. В образе есть метки `org.opencontainers.image.revision` и `org.opencontainers.image.version`: по ним `make production-deploy` убеждается, что скачанный тег соответствует запрошенному релизу.
+Образ собирается один раз (задание `build`), тестируется в `staging-e2e` и уходит в реестр без пересборки: `publish` загружает тот же tar-архив, сверяет id образа и выполняет `docker tag` и `docker push`. Публикация идёт только на push в `main` и на теги `v*`, и только когда зелёными закончили все остальные задания. Pull request и запуски по расписанию или вручную образ не публикуют: пересборка того же коммита не побайтово совпадает с первой и дала бы тегу `sha-<коммит>` второй digest.
 
-<!-- /SYNC -->
+| Тег | Когда |
+|---|---|
+| `sha-<полный SHA коммита>` | всегда, существующий тег не перезаписывается |
+| имя ветки | push в ветку (`main`) |
+| `1.2.3` (без `v`) | push тега `v1.2.3` |
+| `latest` | только основная ветка |
+
+Метки образа: `org.opencontainers.image.revision` равна полному SHA, `org.opencontainers.image.version` равна `sha-<SHA>` или номеру релиза. По ним `make production-deploy` убеждается, что скачанный тег соответствует запрошенному релизу. Право `packages: write` есть только у задания `publish`, для pull request реестр недоступен. Provenance и SBOM образ не несёт: он пушится из tar-архива, а не из buildx.
+
+Проверено после первого зелёного запуска: образ `ghcr.io/monikon22/documents-safe-service-app:latest` скачивается без авторизации, его метки `revision` и `version` указывают на коммит `dae7396` (`sha-dae7396ed5aaae4d2614afd92f48022a5d76b073`).
 
 <a id="retention"></a>
 ## Политика хранения образов
 
-Старые версии пакета чистит отдельный workflow `.github/workflows/ghcr-retention.yml` (логика в `scripts/ghcr-retention.mjs`). Он запускается по воскресеньям в 03:17 UTC и вручную. По умолчанию он только пишет в лог, что удалил бы.
+Старые версии пакета чистит отдельный workflow `.github/workflows/ghcr-retention.yml` (логика в `scripts/ghcr-retention.mjs`). Он запускается по воскресеньям в 03:17 UTC и вручную. По умолчанию он только пишет в лог, что удалил бы. Почему написан свой планировщик, а не готовый action, объяснено в [`decisions/STAGE_08A_DECISIONS.md`](decisions/STAGE_08A_DECISIONS.md).
 
 | Версия | Правило |
 |---|---|
@@ -681,26 +711,30 @@ gh variable set GHCR_RETENTION_DRY_RUN --body false    # включить уда
 
 Staging пересобирается из рабочего дерева: `make staging-deploy` пересоздаёт все контейнеры, тома остаются. Несовместимые изменения схемы лечатся командой `make staging-destroy`, см. [Решение проблем](#troubleshooting).
 
-<!-- SYNC: stage-07 -->
-
 Production обновляется командой:
 
 ```bash
-make production-deploy IMAGE_TAG=<тег-или-SHA>
+make production-deploy TAG=<тег-или-SHA>
 ```
 
-Скрипт выполняет шаги по порядку и останавливается на первой ошибке:
+Подходят теги, которые есть в реестре: `sha-<полный SHA коммита>` или номер релиза без `v` (например `1.2.3`). Тег ветки и `latest` не годятся: это не релизы. Тег обязателен: `TAG` или `IMAGE_TAG`. Образ, собранный для коммита, пропущенного CI (например, только с документацией), в реестре не появляется, и `deploy.sh` на таком SHA завершается с кодом 5.
 
-1. проверяет env и Compose-конфигурацию;
+Скрипт `scripts/deploy.sh` выполняет шаги по порядку и останавливается на первой ошибке:
+
+1. проверяет env-файл, выбор Traefik-override и `compose config`;
 2. берёт блокировку (`flock`), параллельная выкатка невозможна;
-3. скачивает образ из GHCR и сверяет метки `revision` и `version` с запрошенным релизом;
-4. запускает недостающие сервисы без пересоздания существующих (`--no-recreate`);
-5. выполняет миграции один раз одноразовым контейнером из нового образа;
-6. выкатывает `app` через `docker rollout`: новый контейнер должен стать healthy, старый выводится из ротации (healthcheck падает после `touch /tmp/drain`), ждёт завершения запросов, включая загрузки, и останавливается;
-7. пересоздаёт `scheduler` и `queue-worker`: планировщик без пересечения запусков, воркер после завершения текущей задачи;
-8. проверяет готовность и записывает релиз в `.deploy/` для отката.
+3. проверяет, что установлен `docker-rollout` нужной версии;
+4. скачивает образ из GHCR;
+5. сверяет метки `org.opencontainers.image.version` и `revision` с запрошенным релизом;
+6. запускает недостающую инфраструктуру (`rabbitmq`, а также `mysql` и `redis` при профиле `internal-dbs`) без пересоздания существующих;
+7. выполняет миграции один раз одноразовым контейнером из нового образа. Старая версия в это время продолжает отвечать;
+8. выкатывает `app` через `docker rollout`;
+9. пересоздаёт `scheduler` и `queue-worker`: Compose сначала останавливает старый контейнер, потом создаёт новый, так что два планировщика не работают одновременно, а воркер заканчивает текущую задачу или брокер отдаёт её заново;
+10. проверяет готовность (две подряд чистые проверки: все контейнеры запущены и healthy, три PHP-сервиса работают ровно из нужного образа, `/health` отвечает в каждом `app`) и записывает релиз в `.deploy/`.
 
-MySQL, Redis и RabbitMQ при обычной выкатке не перезапускаются. Если новый контейнер не прошёл healthcheck, выкатка завершается с ненулевым кодом, а старые контейнеры продолжают работу.
+MySQL, Redis и RabbitMQ при обычной выкатке не перезапускаются. Коды выхода: `5` образ не скачался, `6` метки не совпали с релизом, `8` миграции упали (ничего не выкатывалось), `9` выкатка не удалась (старые контейнеры продолжают работать, новые удалены), `11` проверка готовности после выкатки не прошла (новый релиз остаётся, сообщение подсказывает `make production-rollback`). Полный список в заголовке `scripts/deploy.sh`.
+
+Как работает выкатка без простоя. `docker rollout` поднимает вдвое больше контейнеров `app` из нового образа и ждёт, пока новые станут healthy. Если за `ROLLOUT_TIMEOUT` (120 секунд) этого не случилось, новые контейнеры удаляются, а старые не тронуты. Затем скрипт выдерживает паузу, чтобы Traefik узнал о новых контейнерах, и запускает в каждом старом pre-stop hook: `touch /tmp/drain && sleep N`. Healthcheck `app` (каждые 5 секунд, таймаут 3, три попытки) падает, пока существует `/tmp/drain`, контейнер становится unhealthy, и Traefik перестаёт слать на него трафик. Только после этого `docker rollout` останавливает его: SIGTERM, затем 25 секунд grace period Caddy (`stop_grace_period` 35 секунд). Пауза `N` вычисляется из настроек healthcheck старого контейнера (интервал × попытки + таймаут + запас 10 секунд) и по умолчанию равна 28 секундам, `DRAIN_SECONDS` её переопределяет. Запросы, которые уже идут, продолжаются в течение паузы и остановки, поэтому загрузка файла не обрывается. Так же работают ассеты: новые контейнеры публикуют хешированные файлы в общий том до того, как станут healthy, и страница любой версии найдёт свои файлы в любом контейнере.
 
 Откат:
 
@@ -708,11 +742,18 @@ MySQL, Redis и RabbitMQ при обычной выкатке не переза�
 make production-rollback TAG=<тег-или-SHA>
 ```
 
-Команда использует тот же механизм и те же проверки образа. Миграции назад она не откатывает. Поэтому схема должна быть совместима и со старой, и с новой версией приложения: потенциально несовместимые изменения делают в два релиза по схеме expand and contract, а разрушающие миграции в обычную выкатку не включают. Если миграция всё же изменила схему несовместимо, откат образа может потребовать ручных действий в базе.
+Команда скачивает неизменяемый образ, проверяет метки, выкатывает его тем же путём и записывает `action=rollback` в `.deploy/releases.log`. Базу она не откатывает. Откат работает, когда каждая миграция после целевого релиза была обратно совместима. Для этого изменения схемы делают по схеме expand and contract: сначала добавляют nullable-колонки или новые таблицы, потом выкатывают код, который пишет в оба места, а удаляют или переименовывают только в одном из следующих релизов, когда ни одна запущенная версия не читает старую форму. Если релиз удалил или переименовал колонку или таблицу, нужную старому коду, изменил тип или ограничение, которое старый код нарушает, или перенёс данные так, что старый код читает их неверно, нужно вручную восстановить схему из резервной копии или выпустить исправляющую миграцию вперёд, а потом откатывать образ. Разрушающие миграции в обычную выкатку не входят.
 
-Что подтверждает отсутствие простоя, определяет `make smoke-rollout`: он гоняет страницы, ассеты и загрузки во время выкатки и проверяет отсутствие 502 и 503, сохранность файлов и поведение при сломанном образе.
+Что проверено. `make smoke-rollout` (около 10 минут, нужен только Docker) собирает два образа: B отличается от A одним правилом CSS, то есть хешем стилей. Он поднимает локальный Traefik `traefik:v3.8.2` на `127.0.0.1:18081` и отдельный проект Compose, а во время выкатки гоняет четыре параллельных потока: страницы, ассеты по ссылкам из свежего HTML, быстрые загрузки `sample.pdf` и медленные загрузки (около 13 секунд в пути, чтобы одна пересекала момент переключения). Результат одного прогона:
 
-<!-- /SYNC -->
+| Сценарий | Запросов | Ошибок | Остальное |
+|---|---|---|---|
+| выкатка A на B | 3200 | 0 (ни одного 502, 503, 504) | 268 из 268 загрузок вернули 201, из них 10 медленных шли во время выкатки; все файлы остались в списке; выкатка заняла 115 секунд |
+| образ, который никогда не становится healthy | 2390 | 0 | `deploy.sh` завершился с кодом 9 через 82 секунды, контейнер `app` остался прежним, сломанный удалён, `scheduler` и `queue-worker` не тронуты, запись о релизе не изменилась |
+
+Вместе это около 5600 запросов без единой ошибки. Тест подтвердил на `traefik:v3.8.2`, что новый контейнер не получает трафик, пока `starting`, а выведенный старый не даёт 502 и 503.
+
+Не проверено: TLS и ACME на настоящем Traefik, скачивание образа из реестра внутри `deploy.sh` (smoke идёт с `SKIP_PULL=1`), `rollback.sh` целиком (он идёт тем же путём, что `deploy.sh --rollback`), внешние MySQL и Redis. Всё остальное подтверждено одним прогоном на Docker Desktop, WSL, один хост.
 
 <a id="troubleshooting"></a>
 ## Решение проблем
@@ -741,11 +782,12 @@ STAGING_HTTP_PORT=18080 MAILPIT_UI_PORT=18025 make staging
 
 `docker compose exec app php -i` показывает другие лимиты. `exec` обходит entrypoint, поэтому php.ini берёт значения по умолчанию (11 и 12 МиБ). Чтобы увидеть реальные, запустите через `/usr/local/bin/docker-entrypoint php -i`.
 
-<!-- SYNC: stage-04 -->
+Письма не приходят. Проверьте по порядку:
 
-Письма не приходят. Проверьте по порядку: `make staging-logs SERVICE=queue-worker` (потребитель запущен, нет ошибок SMTP), `make staging-logs SERVICE=scheduler` (relay публикует события), интерфейс RabbitMQ на http://127.0.0.1:15672 (сообщения в `notifications` и `notifications.failed`) и значение `NOTIFICATION_EMAIL`.
-
-<!-- /SYNC -->
+1. `make staging-logs SERVICE=queue-worker`: потребитель запущен, в логе нет ошибок SMTP. Если контейнер перезапускается и в логе `messaging:setup` жалуется на несовместимые аргументы очереди `notifications`, это очередь, созданная старой версией без dead-letter. Удалите её (`rabbitmqctl delete_queue notifications` в контейнере `rabbitmq`, очередь должна быть пустой) или пересоздайте стек через `make staging-destroy`.
+2. `make staging-logs SERVICE=scheduler`: relay работает каждые 10 секунд. Если брокер недоступен, там строки `outbox.publish_failed` с `attempts` и `next_attempt_at`. На только что поднятом стеке планировщик может молчать до минуты.
+3. Интерфейс RabbitMQ на http://127.0.0.1:15672: сообщения в `notifications` и `notifications.failed`. Событие в `notifications.failed` значит, что пять попыток отправки не удались, причина в логе `queue-worker` (ошибка `notifications.failed`) и в таблице `failed_jobs`.
+4. Значение `NOTIFICATION_EMAIL`: пустой или неверный адрес даёт ту же цепочку повторов и dead-letter.
 
 <a id="limitations"></a>
 ## Ограничения и компромиссы
@@ -759,28 +801,13 @@ STAGING_HTTP_PORT=18080 MAILPIT_UI_PORT=18025 make staging
 - Rate limiter считает по IP. За прокси счётчик корректен только при верном `TRUSTED_PROXIES`.
 - Все сервисы запускаются на одном хосте Compose. Отказоустойчивости MySQL, Redis и RabbitMQ проект не добавляет.
 - Predis написан на PHP и чуть медленнее phpredis, но phpredis на PHP 8.6 не собирается.
-
-<!-- SYNC: stage-03b -->
-
-- Физическая очистка делает одну пачку в минуту. При потоке просрочек больше `CLEANUP_BATCH_SIZE` в минуту очередь на удаление с диска растёт, при этом на логическое истечение это не влияет.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-04 -->
-
-- Уведомления доставляются at-least-once, поэтому после сбоя потребителя возможно повторное письмо. Задержка уведомления в норме измеряется секундами (интервал relay 10 секунд), а при недоступном брокере растёт до его возвращения. События в `notifications.failed` разбираются вручную.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-08 -->
-
-- У репозитория нет удалённого сервера, поэтому workflow проверялись локально (`actionlint`, запуск целей make) и ещё не выполнялись на GitHub Actions.
-
-<!-- /SYNC -->
-
-<!-- SYNC: stage-07 -->
-
+- Физическая очистка за один запуск работает в пределах бюджета `CLEANUP_TIME_BUDGET_SECONDS` (45 секунд) и не обещает опустошить очередь просрочек за минуту. Если файлы истекают быстрее, очередь удаления с диска растёт. На логическое истечение это не влияет.
+- Уведомления доставляются at-least-once, поэтому после сбоя потребителя возможно повторное письмо. В норме письмо приходит через секунды (relay работает раз в 10 секунд), а при недоступном брокере оно ждёт его возвращения. События из `notifications.failed` разбираются вручную.
+- Библиотека `laravel-queue-rabbitmq` 15.0.2 не работает с Laravel 13.46: её цикл потребителя падает на первом сообщении с `ArgumentCountError`, более новой версии нет. Поэтому в проекте лежит `App\Queue\RabbitMQConsumer`, копия этого цикла под текущий API Worker. Когда выйдет исправленная версия библиотеки, класс нужно удалить.
+- Health check у `scheduler` и `queue-worker` проверяет, что процесс есть, а не что он работает. Зависший, но живой процесс остаётся `healthy`. Docker перезапускает контейнер только после завершения процесса, не по статусу `unhealthy`.
+- E2E-спеков в репозитории пока нет (см. [Запуск тестов](#tests)): каркас готов, а покрытия E2E у проекта сейчас нет. Спеки пишутся последним этапом, так решил владелец проекта.
+- CI на GitHub подтверждён одним запуском по push в `main` (run 48840754920). Ночной запуск по расписанию, публикация по тегу `v*` и retention-workflow в эту проверку не входили.
+- Образ `sha-<коммит>` есть не у каждого коммита: новый push в `main` отменяет тесты предыдущего запуска, а коммиты только с документацией CI пропускает. Опубликованный образ не несёт provenance и SBOM. Trivy проверяет только HIGH и CRITICAL и игнорирует уязвимости, для которых нет исправления.
 - Откат образа не откатывает миграции. Совместимость схемы между соседними релизами обеспечивает разработчик (expand and contract).
-- Выкатка без простоя зависит от внешнего Traefik и плагина `docker-rollout`, который нужно установить на сервер.
-
-<!-- /SYNC -->
+- Выкатка без простоя зависит от внешнего Traefik и плагина `docker-rollout`, который нужно поставить на сервер. Запросы дольше 53 секунд при выкатке обрываются (пауза 28 секунд плюс grace period Caddy 25 секунд).
+- Выкатка проверена одним smoke-прогоном на Docker Desktop (WSL, один хост). Не проверялись: TLS и ACME на настоящем Traefik, скачивание образа из реестра внутри `deploy.sh` (smoke идёт с `SKIP_PULL=1`), `rollback.sh` целиком (он идёт тем же путём, что `deploy.sh --rollback`), внешние MySQL и Redis.

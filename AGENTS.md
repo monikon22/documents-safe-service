@@ -31,3 +31,11 @@ The integration suites (Feature, Integration) run in parallel workers. The unit 
 - Helpers: `tests/Concerns/InteractsWithDocuments.php` (uploads, zips, temp files cleaned after each test).
 - Page tests render against a fixture Vite manifest in a temp dir (`tests/Feature/Pages/PageTestCase.php`), not a real build.
 - Test environment: `docker-compose.test.yml` (MySQL, Redis database 15, array cache and session, sync queue, array mailer).
+
+## CI and commit messages
+
+- The subject follows Conventional Commits (`type(scope): summary`). The local `commit-msg` hook checks it and rejects attribution trailers.
+- Add ` [skip ci]` at the end of the subject when the change needs no pipeline: `docs(readme): fix typo [skip ci]`. GitHub then starts no `push` or `pull_request` run. It also accepts `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]`. Only the HEAD commit message counts for a push of several commits and for a pull request.
+- Never use it for code, configuration, dependencies, Dockerfile or workflow changes. The tests and the image build must run for them.
+- Changes that touch only `README*.md`, `decisions/**`, `docs/**`, `AGENTS.md` or `CLAUDE.md` skip `push` and `pull_request` runs on their own (`paths-ignore` in `.github/workflows/ci.yml`), so the marker is not needed there. The nightly run, manual runs and `v*` tags are never skipped.
+- A skipped run publishes no `sha-<commit>` image: deploy a release tag or the SHA of the last commit that went through CI. A docs-only pull request reports no CI check; see `decisions/STAGE_08B_DECISIONS.md` for branch protection.

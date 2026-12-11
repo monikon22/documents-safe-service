@@ -1,0 +1,184 @@
+# Production-oriented stack. Run it through the Makefile (it selects the env
+# file and the project name) or directly:
+#
+#   docker compose --env-file .env -p documents-safe -f docker-compose.yml up -d
+#
+# The same env file feeds Compose interpolation (--env-file) and the runtime
+# environment of the application containers (env_file below). Variables that
+# point at it:
+#   APP_ENV_FILE        env file loaded into the containers (set inside it)
+#   APP_ENV_FILE_LOCAL  optional companion file loaded after it
+#
+# mysql and redis exist only with COMPOSE_PROFILES=internal-dbs; without it the
+# application talks to the external servers named by DB_HOST and REDIS_HOST.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-app-env-file: &app-env-file
+  - path: ${APP_ENV_FILE:-.env}
+    required: true
+  - path: ${APP_ENV_FILE_LOCAL:-.env.local}
+    required: false
+
+# One image for every PHP service. Only `app` carries a build section.
+x-app-service: &app-service
+  image: ${APP_IMAGE:?APP_IMAGE is not set}:${IMAGE_TAG:?IMAGE_TAG is not set}
+  env_file: *app-env-file
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+
+services:
+  app:
+    <<: *app-service
+    build:
+      context: .
+      target: app
+      args:
+        APP_REVISION: ${APP_REVISION:-unknown}
+        APP_VERSION: ${APP_VERSION:-dev}
+    environment:
+      # Publishes the hashed frontend assets into the static-assets volume.
+      ASSET_SYNC: "true"
+    volumes:
+      - documents-storage:/app/storage/app/private
+      - static-assets:/app/public/build/assets
+    healthcheck:
+      # Creating /tmp/drain takes the container out of rotation before it is
+      # stopped (see the rollout script).
+      test: ["CMD-SHELL", "test ! -f /tmp/drain && curl -fsS -o /dev/null http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # Caddy waits up to 25s for running requests (grace_period).
+    stop_grace_period: 35s
+    depends_on:
+      mysql:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+
+  scheduler:
+    <<: *app-service
+    command: ["php", "artisan", "schedule:work"]
+    volumes:
+      - documents-storage:/app/storage/app/private
+    stop_grace_period: 20s
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+
+  queue-worker:
+    <<: *app-service
+    # The queue is declared first (idempotent): consuming a queue that does
+    # not exist yet fails. --max-time makes the worker exit hourly (the
+    # restart policy brings it back), which bounds its memory use. SIGTERM
+    # lets the current job finish.
+    command:
+      - sh
+      - -c
+      - >-
+        php artisan rabbitmq:queue-declare "$${RABBITMQ_QUEUE:-notifications}" rabbitmq &&
+        exec php artisan rabbitmq:consume rabbitmq
+        --queue="$${RABBITMQ_QUEUE:-notifications}"
+        --tries=5 --timeout=60 --max-time=3600 --sleep=1
+    volumes:
+      - documents-storage:/app/storage/app/private
+    stop_grace_period: 70s
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management-alpine
+    # Node data is keyed by hostname: keep it stable across recreation.
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER is not set}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is not set}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    logging: *logging
+
+  mysql:
+    profiles: ["internal-dbs"]
+    image: mysql:9.7.4
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
+      MYSQL_DATABASE: ${DB_DATABASE:-documents}
+      MYSQL_USER: ${DB_USERNAME:-documents}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # TCP login as the application user. The temporary server that runs the
+      # init scripts has networking disabled, so this only passes once the
+      # real server is up and the user exists.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u\"$$MYSQL_USER\" -e 'SELECT 1' \"$$MYSQL_DATABASE\" >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    logging: *logging
+
+  redis:
+    profiles: ["internal-dbs"]
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - >-
+        [ -n "$$REDIS_PASSWORD" ] || { echo "REDIS_PASSWORD must not be empty" >&2; exit 1; };
+        exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      # redis-cli exits 0 even on NOAUTH; only PONG proves login worked.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+volumes:
+  documents-storage:
+  static-assets:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:

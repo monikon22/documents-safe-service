@@ -1,0 +1,123 @@
+#!/bin/sh
+# Container entrypoint shared by app, scheduler, queue-worker and init.
+#
+#  1. Derives the PHP and Caddy upload limits from UPLOAD_MAX_BYTES.
+#  2. For the HTTP service (ASSET_SYNC=true) publishes the hashed frontend
+#     assets of this image into the shared static-assets volume.
+#  3. exec's the command, so the server receives SIGTERM directly.
+set -eu
+
+log() {
+    printf '{"level":"info","source":"docker-entrypoint","msg":"%s"}\n' "$1" >&2
+}
+
+fail() {
+    printf '{"level":"error","source":"docker-entrypoint","msg":"%s"}\n' "$1" >&2
+    exit 64
+}
+
+# --- 1. upload limits -------------------------------------------------------
+
+MIB=1048576
+UPLOAD_MAX_BYTES="${UPLOAD_MAX_BYTES:-10485760}"
+
+case "$UPLOAD_MAX_BYTES" in
+    '' | *[!0-9]*) fail "UPLOAD_MAX_BYTES must be a positive integer" ;;
+esac
+[ "$UPLOAD_MAX_BYTES" -gt 0 ] || fail "UPLOAD_MAX_BYTES must be greater than zero"
+
+# upload_max_filesize leaves 1 MiB of room so that a file a little over the
+# limit reaches Laravel and gets its validation message instead of a bare
+# PHP upload error. post_max_size and the Caddy body limit add 2 MiB for the
+# multipart envelope; anything bigger is cut off before it reaches PHP.
+PHP_UPLOAD_MAX_FILESIZE=$((UPLOAD_MAX_BYTES + MIB))
+PHP_POST_MAX_SIZE=$((UPLOAD_MAX_BYTES + 2 * MIB))
+CADDY_MAX_BODY_SIZE="$PHP_POST_MAX_SIZE"
+export PHP_UPLOAD_MAX_FILESIZE PHP_POST_MAX_SIZE CADDY_MAX_BODY_SIZE
+
+# --- 2. shared frontend assets ----------------------------------------------
+
+sync_assets() {
+    src=/app/build-assets
+    dest=/app/public/build/assets
+    manifest=/app/public/build/manifest.json
+    retain="${ASSET_RETAIN_RELEASES:-5}"
+    mdir="$dest/.manifests"
+
+    case "$retain" in
+        '' | *[!0-9]* | 0) fail "ASSET_RETAIN_RELEASES must be a positive integer" ;;
+    esac
+    [ -d "$src" ] && [ -f "$manifest" ] || fail "no compiled assets in this image"
+    [ -d "$dest" ] && [ -w "$dest" ] || fail "$dest is missing or not writable"
+
+    mkdir -p "$mdir"
+    # Rollout can start an old and a new container at the same moment.
+    exec 9>"$dest/.sync.lock"
+    flock 9
+
+    # A manifest is named after the release and its own digest: a rebuild
+    # of the same git revision with other assets gets its own record.
+    current="$mdir/${APP_REVISION:-unknown}-$(sha256sum "$manifest" | cut -c1-12).json"
+
+    # Record the manifest before copying anything, so a concurrent prune
+    # already sees these files as referenced.
+    if [ -f "$current" ]; then
+        touch "$current"
+    else
+        cp "$manifest" "$mdir/.new.tmp"
+        mv "$mdir/.new.tmp" "$current"
+    fi
+
+    # Hashed names are immutable: never overwrite, copy through a temporary
+    # name so Caddy never serves a half-written file.
+    for file in "$src"/*; do
+        [ -f "$file" ] || continue
+        name="${file##*/}"
+        [ -e "$dest/$name" ] && continue
+        cp "$file" "$dest/.$name.tmp"
+        mv "$dest/.$name.tmp" "$dest/$name"
+    done
+
+    # Keep the newest manifests (the current one always counts) and delete
+    # asset files that none of them references.
+    keep="$(mktemp)"
+    refs="$(mktemp)"
+    printf '%s\n' "$current" >"$keep"
+    ls -t "$mdir"/*.json | head -n "$retain" >>"$keep"
+    sort -u "$keep" -o "$keep"
+
+    for old in "$mdir"/*.json; do
+        grep -qxF "$old" "$keep" || rm -f "$old"
+    done
+
+    # Every asset path in a Vite manifest looks like "assets/<file>".
+    while read -r kept; do
+        grep -o '"assets/[^"]*"' "$kept" | sed 's|^"assets/||; s|"$||' >>"$refs" || true
+    done <"$keep"
+
+    if [ -s "$refs" ]; then
+        removed=0
+        for file in "$dest"/*; do
+            [ -f "$file" ] || continue
+            if ! grep -qxF "${file##*/}" "$refs"; then
+                rm -f "$file"
+                removed=$((removed + 1))
+            fi
+        done
+        log "assets synced: revision=${APP_REVISION:-unknown} manifests=$(wc -l <"$keep" | tr -d ' ') pruned=$removed"
+    else
+        log "assets synced, prune skipped: current manifest references no assets"
+    fi
+
+    rm -f "$keep" "$refs"
+    flock -u 9
+    exec 9>&-
+}
+
+if [ "${ASSET_SYNC:-false}" = "true" ]; then
+    sync_assets
+fi
+
+# --- 3. hand over to the real command ---------------------------------------
+
+exec "$@"

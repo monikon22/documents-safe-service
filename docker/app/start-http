@@ -1,0 +1,36 @@
+#!/bin/sh
+# Starts FrankenPHP in Octane worker mode with docker/app/Caddyfile.
+#
+# `php artisan octane:frankenphp` is deliberately not used: it wraps the
+# server in a PHP process that exits as soon as it has posted /stop to the
+# admin API, which cuts off running requests and uploads when the container
+# stops. Here frankenphp is the main process and drains on SIGTERM (Caddy
+# grace_period). The variables below are the ones Octane would export.
+set -eu
+
+fail() {
+    printf '{"level":"error","source":"start-http","msg":"%s"}\n' "$1" >&2
+    exit 64
+}
+
+workers="${OCTANE_WORKERS:-4}"
+case "$workers" in
+    auto) worker_directive="" ;;
+    '' | *[!0-9]* | 0) fail "OCTANE_WORKERS must be a positive integer or auto" ;;
+    *) worker_directive="num $workers" ;;
+esac
+
+max_requests="${OCTANE_MAX_REQUESTS:-500}"
+case "$max_requests" in
+    '' | *[!0-9]*) fail "OCTANE_MAX_REQUESTS must be a non-negative integer" ;;
+esac
+
+export APP_BASE_PATH=/app
+export APP_PUBLIC_PATH=/app/public
+export LARAVEL_OCTANE=1
+export MAX_REQUESTS="$max_requests"
+export REQUEST_MAX_EXECUTION_TIME="${OCTANE_MAX_EXECUTION_TIME:-30}"
+export CADDY_SERVER_WORKER_DIRECTIVE="$worker_directive"
+export CADDY_LOG_LEVEL="${CADDY_LOG_LEVEL:-INFO}"
+
+exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile

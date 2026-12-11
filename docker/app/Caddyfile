@@ -1,0 +1,92 @@
+# Caddyfile for the Octane worker, started by docker/app/start-http.
+#
+# Based on Octane's stub (vendor/laravel/octane/src/Commands/stubs/Caddyfile)
+# and fed with the same placeholders: start-http exports what `octane:frankenphp`
+# would, docker-entrypoint adds CADDY_MAX_BODY_SIZE (derived from UPLOAD_MAX_BYTES).
+#
+# FrankenPHP is the only HTTP server: it serves public/ files itself and hands
+# every other request to the Octane worker. TLS ends at Traefik, so this
+# listens on plain HTTP and never tries to obtain certificates.
+
+{
+	auto_https off
+	skip_install_trust
+
+	# Nothing needs the admin API: workers restart with the container.
+	admin off
+
+	# On stop, let running requests (uploads included) finish for up to this
+	# long. Keep it below the container stop_grace_period.
+	grace_period 25s
+
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 2m
+			write 2m
+			# Longer than Traefik's idle timeout (90s), so the proxy never
+			# reuses a connection that Caddy has just closed.
+			idle 2m
+		}
+	}
+
+	frankenphp {
+		worker {
+			file "{$APP_PUBLIC_PATH}/frankenphp-worker.php"
+			{$CADDY_SERVER_WORKER_DIRECTIVE}
+		}
+	}
+}
+
+http://:8000 {
+	# JSON access log on stdout; server and PHP messages go to stderr as JSON.
+	log {
+		output stdout
+		format json
+		level {$CADDY_LOG_LEVEL}
+	}
+
+	route {
+		# Probes run every few seconds and would drown the access log.
+		@probes path /up /health
+		log_skip @probes
+
+		# Larger bodies are rejected with 413 before PHP sees them.
+		request_body {
+			max_size {$CADDY_MAX_BODY_SIZE}
+		}
+
+		root * "{$APP_PUBLIC_PATH}"
+
+		header {
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy strict-origin-when-cross-origin
+		}
+
+		# Dotfiles (.env, .git, the asset manifests directory) and direct
+		# PHP files are never served. The worker script is not a public URL.
+		@hidden {
+			path_regexp hidden (^|/)\.
+			not path /.well-known/*
+		}
+		@phpfiles path_regexp phpfiles (?i)\.php(/|$)
+		respond @hidden 404
+		respond @phpfiles 404
+
+		# Content-hashed Vite output. The file matcher keeps a missing file
+		# (404 from Laravel during a rollout) from being cached as immutable.
+		@immutable {
+			path /build/assets/*
+			file {path}
+		}
+		header @immutable Cache-Control "public, max-age=31536000, immutable"
+
+		encode zstd gzip
+
+		php_server {
+			index frankenphp-worker.php
+			try_files {path} frankenphp-worker.php
+		}
+	}
+}

@@ -18,3 +18,14 @@ Schedule::command('documents:cleanup --quiet')
     ->withoutOverlapping(10)
     ->onOneServer()
     ->appendOutputTo('/proc/1/fd/1');
+
+// Publishes outbox events to RabbitMQ. schedule:work starts schedule:run once a
+// minute and that process repeats this task every 10 seconds until the minute
+// ends (onOneServer takes its lock once per minute, not per repetition).
+// Several relays would still be safe: the rows are claimed with SKIP LOCKED.
+// The short mutex expiry keeps a killed run from blocking the next minute.
+Schedule::command('outbox:relay --quiet')
+    ->everyTenSeconds()
+    ->withoutOverlapping(1)
+    ->onOneServer()
+    ->appendOutputTo('/proc/1/fd/1');

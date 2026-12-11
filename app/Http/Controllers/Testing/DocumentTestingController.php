@@ -35,7 +35,7 @@ class DocumentTestingController extends Controller
      */
     public function cleanup(DocumentCleanupService $cleanup): JsonResponse
     {
-        $result = $cleanup->run((int) config('documents.cleanup_batch_size'));
+        $result = $cleanup->run((int) config('documents.cleanup_batch_size'), (int) config('documents.cleanup_time_budget_seconds'));
 
         return response()->json(['data' => $result->toArray()]);
     }

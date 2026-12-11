@@ -8,7 +8,9 @@ use Illuminate\Support\Facades\Log;
 
 class CleanupDocuments extends Command
 {
-    protected $signature = 'documents:cleanup {--batch= : Documents per batch (default: CLEANUP_BATCH_SIZE)}';
+    protected $signature = 'documents:cleanup
+        {--batch= : Documents per batch (default: CLEANUP_BATCH_SIZE)}
+        {--budget= : Seconds to keep claiming batches, 0 for one batch (default: CLEANUP_TIME_BUDGET_SECONDS)}';
 
     protected $description = 'Delete expired documents and retry unfinished file removals';
 
@@ -23,9 +25,18 @@ class CleanupDocuments extends Command
             return self::INVALID;
         }
 
-        $result = $cleanup->run((int) $batch);
+        $budget = $this->option('budget');
+        $budget = $budget === null ? (int) config('documents.cleanup_time_budget_seconds') : $budget;
 
-        Log::info('documents.cleanup', ['batch' => (int) $batch] + $result->toArray());
+        if (filter_var($budget, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]) === false) {
+            $this->error('--budget must be a non-negative integer.');
+
+            return self::INVALID;
+        }
+
+        $result = $cleanup->run((int) $batch, (int) $budget);
+
+        Log::info('documents.cleanup', ['batch' => (int) $batch, 'budget' => (int) $budget] + $result->toArray());
 
         $this->info(sprintf(
             'claimed=%d lost=%d reconciled=%d failed=%d',

@@ -96,22 +96,84 @@ class DocumentCleanupTest extends TestCase
             $documents[$i] = $this->documentWithFile($this->base->subMinutes(10 - $i));
         }
 
-        $this->artisan('documents:cleanup', ['--batch' => 2])->expectsOutput('claimed=2 lost=0 reconciled=0 failed=0');
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 0])->expectsOutput('claimed=2 lost=0 reconciled=0 failed=0');
 
         $this->assertNotNull($documents[1]->fresh()?->deleted_at);
         $this->assertNotNull($documents[2]->fresh()?->deleted_at);
         $this->assertNull($documents[3]->fresh()?->deleted_at);
         $this->assertSame(2, DocumentDeletionEvent::count());
 
-        $this->artisan('documents:cleanup', ['--batch' => 2])->expectsOutput('claimed=2 lost=0 reconciled=0 failed=0');
-        $this->artisan('documents:cleanup', ['--batch' => 2])->expectsOutput('claimed=1 lost=0 reconciled=0 failed=0');
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 0])->expectsOutput('claimed=2 lost=0 reconciled=0 failed=0');
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 0])->expectsOutput('claimed=1 lost=0 reconciled=0 failed=0');
 
         $this->assertSame(5, DocumentDeletionEvent::count());
     }
 
+    public function test_drains_a_backlog_larger_than_one_batch_within_the_budget(): void
+    {
+        $documents = [];
+
+        foreach (range(1, 5) as $i) {
+            $documents[$i] = $this->documentWithFile($this->base->subMinutes(10 - $i));
+        }
+
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 30])
+            ->expectsOutput('claimed=5 lost=0 reconciled=0 failed=0')
+            ->assertSuccessful();
+
+        foreach ($documents as $document) {
+            $this->assertNotNull($document->fresh()?->purged_at);
+        }
+
+        $this->assertSame(5, DocumentDeletionEvent::count());
+    }
+
+    public function test_a_backlog_that_fills_the_last_batch_exactly_ends_cleanly(): void
+    {
+        foreach (range(1, 4) as $i) {
+            $this->documentWithFile($this->base->subMinutes(10 - $i));
+        }
+
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 30])
+            ->expectsOutput('claimed=4 lost=0 reconciled=0 failed=0');
+    }
+
+    public function test_the_budget_defaults_to_the_configuration(): void
+    {
+        config(['documents.cleanup_batch_size' => 2, 'documents.cleanup_time_budget_seconds' => 0]);
+
+        foreach (range(1, 3) as $i) {
+            $this->documentWithFile($this->base->subMinutes($i));
+        }
+
+        $this->artisan('documents:cleanup')->expectsOutput('claimed=2 lost=0 reconciled=0 failed=0');
+
+        config(['documents.cleanup_time_budget_seconds' => 30]);
+
+        $this->artisan('documents:cleanup')->expectsOutput('claimed=1 lost=0 reconciled=0 failed=0');
+    }
+
+    public function test_the_reconciliation_keeps_one_bounded_batch_per_run(): void
+    {
+        foreach (range(1, 3) as $i) {
+            $document = Document::factory()->deleted(DeletionReason::Manual)->create();
+            Storage::disk('documents')->put($document->storage_path, 'bytes');
+        }
+
+        $this->artisan('documents:cleanup', ['--batch' => 2, '--budget' => 30])
+            ->expectsOutput('claimed=0 lost=0 reconciled=2 failed=0');
+    }
+
+    public function test_rejects_an_invalid_budget_option(): void
+    {
+        foreach (['-1', 'abc', '1.5'] as $value) {
+            $this->artisan('documents:cleanup', ['--budget' => $value])->assertExitCode(2);
+        }
+    }
+
     public function test_the_batch_defaults_to_the_configuration(): void
     {
-        config(['documents.cleanup_batch_size' => 1]);
+        config(['documents.cleanup_batch_size' => 1, 'documents.cleanup_time_budget_seconds' => 0]);
 
         $this->documentWithFile($this->base->subMinutes(2));
         $this->documentWithFile($this->base->subMinutes(1));

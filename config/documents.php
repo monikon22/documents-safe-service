@@ -53,6 +53,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Cleanup Time Budget
+    |--------------------------------------------------------------------------
+    |
+    | Seconds one cleanup run keeps claiming batches of expired documents. It
+    | stays below the one minute schedule interval and the 10 minute overlap
+    | mutex. 0 means a single batch per run.
+    |
+    */
+
+    'cleanup_time_budget_seconds' => (int) env('CLEANUP_TIME_BUDGET_SECONDS', 45),
+
+    /*
+    |--------------------------------------------------------------------------
     | Testing Endpoints
     |--------------------------------------------------------------------------
     |

@@ -1,0 +1,13 @@
+# HTTPS with a certificate Traefik already has (default certificate, file
+# provider, or a wildcard from an earlier ACME run). Used together with
+# docker-compose.traefik.yml when TRAEFIK_TLS_ENABLED=true and
+# TRAEFIK_CERT_RESOLVER is empty:
+#
+#   -f docker-compose.yml -f docker-compose.traefik.yml -f docker-compose.traefik-tls.yml
+#
+# Set TRAEFIK_ENTRYPOINTS to the HTTPS entrypoint (usually websecure).
+
+services:
+  app:
+    labels:
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:?TRAEFIK_ROUTER_NAME is not set}.tls=true"

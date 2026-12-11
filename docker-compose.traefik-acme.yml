@@ -1,0 +1,14 @@
+# Automatic certificates through a Traefik ACME certificate resolver. Added
+# after docker-compose.traefik-tls.yml when TRAEFIK_TLS_ENABLED=true and
+# TRAEFIK_CERT_RESOLVER names a resolver defined in Traefik's static
+# configuration:
+#
+#   -f docker-compose.yml -f docker-compose.traefik.yml \
+#   -f docker-compose.traefik-tls.yml -f docker-compose.traefik-acme.yml
+#
+# Without ACME this file is not loaded, so no resolver label exists.
+
+services:
+  app:
+    labels:
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:?TRAEFIK_ROUTER_NAME is not set}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:?TRAEFIK_CERT_RESOLVER is not set}"

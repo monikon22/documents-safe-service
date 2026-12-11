@@ -53,10 +53,12 @@ services:
       - static-assets:/app/public/build/assets
     healthcheck:
       # Creating /tmp/drain takes the container out of rotation before it is
-      # stopped (see the rollout script).
+      # stopped (scripts/deploy.sh): Traefik skips a container that is not
+      # healthy. It turns unhealthy after interval x retries (about 15s), which
+      # sets how long the rollout has to wait before stopping the old container.
       test: ["CMD-SHELL", "test ! -f /tmp/drain && curl -fsS -o /dev/null http://127.0.0.1:8000/health"]
-      interval: 10s
-      timeout: 5s
+      interval: 5s
+      timeout: 3s
       retries: 3
       start_period: 30s
     # Caddy waits up to 25s for running requests (grace_period).

@@ -1,0 +1,37 @@
+# Traefik integration for an existing external Traefik instance (Docker
+# provider). Add it on top of docker-compose.yml:
+#
+#   -f docker-compose.yml -f docker-compose.traefik.yml
+#
+# scripts/compose.sh picks it when TRAEFIK_ENABLED=true. This file is the HTTP
+# mode; docker-compose.traefik-tls.yml (existing certificate) and
+# docker-compose.traefik-acme.yml (ACME certificate resolver) add to it.
+#
+# Compose cannot switch labels on a variable, so each mode is its own file and
+# the script appends exactly the files the env file asks for.
+#
+# The labels sit on `app` only. Traefik routes straight to FrankenPHP on port
+# 8000 (there is no other web server) and skips a container until its Docker
+# health check reports "healthy" and again once it turns unhealthy. That is how
+# a rollout drains the old container: see scripts/deploy.sh.
+#
+# Needs the external network ${TRAEFIK_NETWORK} to exist (created together with
+# Traefik); without this file the stack requires no external network.
+
+services:
+  app:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:?TRAEFIK_NETWORK is not set}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME:?TRAEFIK_ROUTER_NAME is not set}.rule=Host(`${TRAEFIK_DOMAIN:?TRAEFIK_DOMAIN is not set}`)"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME}.entrypoints=${TRAEFIK_ENTRYPOINTS:?TRAEFIK_ENTRYPOINTS is not set}"
+      - "traefik.http.routers.${TRAEFIK_ROUTER_NAME}.service=${TRAEFIK_ROUTER_NAME}"
+      - "traefik.http.services.${TRAEFIK_ROUTER_NAME}.loadbalancer.server.port=8000"
+    networks:
+      - default
+      - traefik
+
+networks:
+  traefik:
+    name: ${TRAEFIK_NETWORK:?TRAEFIK_NETWORK is not set}
+    external: true

@@ -40,14 +40,13 @@ case "$kind" in
     integration)
         "${compose[@]}" up -d --wait mysql redis rabbitmq
 
-        # The init script only runs for a new mysql-data volume; this keeps
-        # older volumes working. The account name comes from the env file.
-        db_user="${DB_USERNAME:-$(read_var "$env_file" DB_USERNAME)}"
-        [[ "$db_user" =~ ^[A-Za-z0-9_]+$ ]] || { echo "run-tests: unusable DB_USERNAME" >&2; exit 1; }
-        "${compose[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot' <<SQL
-CREATE DATABASE IF NOT EXISTS documents_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-GRANT ALL PRIVILEGES ON documents_test.* TO '${db_user}'@'%';
-SQL
+        # documents_test is created by docker/mysql/init/01-test-database.sql when
+        # the mysql-data volume is first initialised. The root password is random
+        # and unknown, so an older volume cannot be repaired from here.
+        if ! "${compose[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" -e "USE documents_test"' >/dev/null 2>&1; then
+            echo "run-tests: the account cannot use documents_test; the mysql-data volume predates docker/mysql/init. Recreate it (make staging-destroy)." >&2
+            exit 1
+        fi
         command=(php artisan test --testsuite=Feature,Integration)
         ;;
     *)

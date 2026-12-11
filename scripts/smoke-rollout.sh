@@ -124,8 +124,17 @@ cp tests/Fixtures/files/sample.pdf "$work/sample.pdf"
 # A copy of the working tree (tracked and untracked, not ignored files).
 snapshot() { # snapshot <dir>
     mkdir -p "$1"
-    git ls-files -z --cached --others --exclude-standard --deduplicate \
-        | tar --null --ignore-failed-read --files-from=- -cf - | tar -xf - -C "$1"
+    if git rev-parse --git-dir >/dev/null 2>&1; then
+        git ls-files -z --cached --others --exclude-standard --deduplicate \
+            | tar --null --ignore-failed-read --files-from=- -cf - | tar -xf - -C "$1"
+    else
+        # A worktree created on Windows has a .git file WSL's git cannot read:
+        # copy the tree without the big generated directories; .dockerignore
+        # still filters the build context.
+        tar --exclude=./.git --exclude=./.claude --exclude=./.deploy --exclude=./vendor \
+            --exclude=./node_modules --exclude=./public/build --exclude='./storage/logs/*' \
+            --exclude='./storage/framework/*/*' -cf - . | tar -xf - -C "$1"
+    fi
 }
 
 log "building $image:smoke-a and :smoke-b (the first build is slow)"

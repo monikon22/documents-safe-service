@@ -50,6 +50,7 @@ auth.json
 /.fleet/
 /.zed/
 /.serena/
+/.claude/
 .DS_Store
 Thumbs.db
 *.swp

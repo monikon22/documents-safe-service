@@ -9,6 +9,9 @@
 #   STAGING_ENV_FILE (.env.staging)  STAGING_PROJECT (documents-safe-staging)
 #   PROD_ENV_FILE    (.env)          PROD_PROJECT    (documents-safe)
 #   IMAGE_TAG, APP_REVISION, APP_VERSION   beat the values in the env file
+#   TEST_IMAGE (documents-safe-dev:local)  image name of the `tests` service
+#   STAGING_HTTP_PORT, MAILPIT_UI_PORT, RABBITMQ_UI_PORT   host ports; exported
+#     shell variables win over the env file during Compose interpolation
 #
 # The env file is passed to Compose twice: as --env-file for interpolation and,
 # through APP_ENV_FILE, as env_file for the containers. The optional companion

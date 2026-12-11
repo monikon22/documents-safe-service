@@ -17,7 +17,7 @@ services:
       args:
         APP_REVISION: ${APP_REVISION:-unknown}
         APP_VERSION: ${APP_VERSION:-dev}
-    image: documents-safe-dev:local
+    image: ${TEST_IMAGE:-documents-safe-dev:local}
     env_file:
       - path: ${APP_ENV_FILE:-.env}
         required: false

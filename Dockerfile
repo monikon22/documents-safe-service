@@ -93,6 +93,8 @@ COPY artisan composer.json composer.lock ./
 COPY bootstrap ./bootstrap
 COPY config ./config
 COPY database ./database
+# Sample files for the staging seeder; tests/Fixtures/files stays the single source.
+COPY tests/Fixtures/files/sample.pdf tests/Fixtures/files/sample.docx ./database/seeders/fixtures/
 COPY public ./public
 COPY resources ./resources
 COPY routes ./routes

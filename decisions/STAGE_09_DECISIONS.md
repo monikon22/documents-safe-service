@@ -75,7 +75,7 @@ All 19 open SYNC blocks and the intro paragraph that explained them are gone fro
 ### Decisions
 
 - **Tags in examples.** `deploy.sh` pulls the tag exactly as given, and the registry holds `sha-<full SHA>`, the branch name, `X.Y.Z` (no `v`) and `latest`. The README therefore shows `sha-<full SHA>` or `1.2.3`, and `TAG=` (the Makefile also accepts `IMAGE_TAG`). `v1.2.3` would pass the label check but fail the pull.
-- **`APP_IMAGE`.** `.env.example` keeps the placeholder `ghcr.io/OWNER/documents-safe-app`, which is not the published name. The README tells the reader to set `ghcr.io/monikon22/documents-safe-service-app`. Editing `.env.example` was outside this stage: **open item for the owner.**
+- **`APP_IMAGE`.** `.env.example` first held a placeholder that did not match the published image name; the README told the reader to set `ghcr.io/monikon22/documents-safe-service-app`. Fixed in the final review (`decisions/FINAL_REVIEW_FIXES.md`): the template now uses `ghcr.io/OWNER/documents-safe-service-app`.
 - **CI claims are limited to the evidence.** Only a push run is recorded as green on GitHub. The nightly schedule, a `v*` tag push, the observed skip of a documentation-only push and a real (non dry-run) retention run are not in any decisions file, so the README lists them as not part of the check. The skip rules are described from the GitHub documentation; the push that carries these README commits is their first live test.
 - **One merged make table** instead of three tables with SYNC markers, in both files.
 - **No Nginx configuration** is given: the owner's advice is untested.

@@ -286,7 +286,7 @@ make install-rollout
 make production
 ```
 
-In `.env.example`, `APP_IMAGE` holds the placeholder `ghcr.io/OWNER/documents-safe-app`. For the images of this repository set `ghcr.io/monikon22/documents-safe-service-app`.
+In `.env.example`, `APP_IMAGE` is `ghcr.io/OWNER/documents-safe-service-app`: replace `OWNER` with the repository owner (`monikon22` for this repository). CI publishes the image as `ghcr.io/<owner>/<repo>-app`.
 
 `make install-rollout` downloads `docker-rollout` v0.14 from the pinned address and checks its SHA-256, and running it again changes nothing. `make production` fills an empty `APP_KEY` (an existing one is never overwritten) and runs `scripts/deploy.sh`. The first start takes the same path as a normal rollout: `docker rollout` simply starts the service when no containers exist yet. The script pulls the image, checks its labels, starts the infrastructure, runs migrations once and starts the application (the steps are described in [Updating and rolling back images](#updating)). To run migrations by hand, use `make production-migrate`; the seeder never runs in production. The production `app` service publishes no ports and has no fixed `container_name`, which `docker rollout` requires.
 
@@ -362,7 +362,7 @@ Compose and image:
 | `APP_ENV_FILE` | `.env` | the env file loaded into containers |
 | `COMPOSE_PROJECT_NAME` | `documents-safe` | project name (staging: `documents-safe-staging`) |
 | `COMPOSE_PROFILES` | empty | `internal-dbs` starts MySQL and Redis |
-| `APP_IMAGE` | `ghcr.io/OWNER/documents-safe-app` | image name (staging: `documents-safe-app`) |
+| `APP_IMAGE` | `ghcr.io/OWNER/documents-safe-service-app` | image name (staging: `documents-safe-app`) |
 | `IMAGE_TAG` | `CHANGE_ME` | image tag (staging: `staging`) |
 
 Laravel and Octane:

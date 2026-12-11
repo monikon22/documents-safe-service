@@ -286,7 +286,7 @@ make install-rollout
 make production
 ```
 
-В `.env.example` у `APP_IMAGE` стоит заглушка `ghcr.io/OWNER/documents-safe-app`. Для образов этого репозитория укажите `ghcr.io/monikon22/documents-safe-service-app`.
+В `.env.example` у `APP_IMAGE` стоит `ghcr.io/OWNER/documents-safe-service-app`: замените `OWNER` на владельца репозитория (для этого репозитория это `monikon22`). CI публикует образ под именем `ghcr.io/<владелец>/<репозиторий>-app`.
 
 `make install-rollout` скачивает `docker-rollout` v0.14 по закреплённому адресу и сверяет SHA-256, повторный запуск ничего не меняет. `make production` заполняет пустой `APP_KEY` (существующий не перезаписывается) и запускает `scripts/deploy.sh`. Первый запуск идёт тем же путём, что и обычная выкатка: `docker rollout` просто запускает сервис, если контейнеров ещё нет. Скрипт скачивает образ, проверяет его метки, поднимает инфраструктуру, один раз выполняет миграции и запускает приложение (шаги описаны в разделе [Обновление и откат образов](#updating)). Вручную миграции запускает `make production-migrate`, сидер на production не запускается никогда. Production-сервис `app` не публикует порты и не имеет фиксированного `container_name`: этого требует `docker rollout`.
 
@@ -362,7 +362,7 @@ Compose и образ:
 | `APP_ENV_FILE` | `.env` | env-файл, который грузится в контейнеры |
 | `COMPOSE_PROJECT_NAME` | `documents-safe` | имя проекта (staging: `documents-safe-staging`) |
 | `COMPOSE_PROFILES` | пусто | `internal-dbs` запускает MySQL и Redis |
-| `APP_IMAGE` | `ghcr.io/OWNER/documents-safe-app` | имя образа (staging: `documents-safe-app`) |
+| `APP_IMAGE` | `ghcr.io/OWNER/documents-safe-service-app` | имя образа (staging: `documents-safe-app`) |
 | `IMAGE_TAG` | `CHANGE_ME` | тег образа (staging: `staging`) |
 
 Laravel и Octane:

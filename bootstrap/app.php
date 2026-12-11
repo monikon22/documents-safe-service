@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\HealthController;
+use App\Services\Documents\DocumentStorageException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -34,4 +35,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        // The cause (it may contain storage paths) goes to the log only.
+        $exceptions->render(fn (DocumentStorageException $e) => response()->json([
+            'message' => 'The document could not be stored. Please try again later.',
+        ], 503));
     })->create();

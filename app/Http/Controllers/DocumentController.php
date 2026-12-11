@@ -34,7 +34,7 @@ class DocumentController extends Controller
 
     public function destroy(string $id, DocumentDeletionService $deletions): Response
     {
-        abort_unless($deletions->delete($id, DeletionReason::Manual), 404);
+        abort_unless($deletions->delete($id, DeletionReason::Manual), 404, 'The document was not found.');
 
         return response()->noContent();
     }

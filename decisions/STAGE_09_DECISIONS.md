@@ -58,3 +58,38 @@ See `git log` on the branch: `docs(readme): add russian readme`, `docs(readme): 
 ## Orchestrator review
 
 Draft accepted: Russian written first and translated to English, natural prose, structurally identical files, 20 balanced SYNC blocks per file. Merged in `37fc48c`. Open SYNC blocks are closed by Stage 09f.
+
+## Final sync (09f)
+
+All 19 open SYNC blocks and the intro paragraph that explained them are gone from both READMEs (`grep -c SYNC` gives 0 in each file). The Russian text was written first with the `human-writing` skill and the English file translates the changed parts. Both files keep the same 26 sections, anchors, tables and diagrams.
+
+### What changed
+
+- **Notifications.** The step list, the guarantees and the sequence diagram now describe the real path: relay every 10 s with publisher confirms (`ConfirmingRabbitMQQueue`), durable `notifications` and `notifications.failed`, `queue-worker` (`rabbitmq:consume`), retries 10/30/60/120 s, `failed_jobs`, idempotency by `event_id`, at-least-once with possible duplicates, broker outage (HTTP unaffected, events wait in the outbox). The library consumer bug with Laravel 13.46 and `App\Queue\RabbitMQConsumer` are a stated limitation. The diagram lost the `worker --> files` edge (the job does not touch files).
+- **Tests.** Parallel runs (paratest, `TEST_PROCESSES`, default 2, per-process databases, no bind mounts), the Stage 03b timings with the note that they predate the E2E step in `make ci`, a link to `AGENTS.md`. E2E: the scaffold is listed and the deferred specs are stated plainly, with no E2E coverage claimed.
+- **Production.** `make production`, `make production-deploy TAG=...`, `make production-rollback TAG=...`, `make install-rollout`, `make smoke-rollout`, the 10 steps and exit codes of `deploy.sh`, the docker-rollout drain mechanism, the smoke results (3200 + 2390 requests, 0 failures) and the list of what was not verified.
+- **Traefik and TLS.** Override files per mode (a table in the TLS section, selected by `scripts/compose.sh`, not by the Makefile), the Traefik health rule, and the owner's Nginx advice from `PROMPTS_AND_REASONING.ru.md` section 6 without any config snippet (nobody tested one).
+- **CI/CD and GHCR.** Job graph, image built once, tested and published unchanged, tags, the nightly run, runs 48836492350 (failed on the Compose 2.38.2 health check) and 48840754920 (green), the public pull of `latest`, the skip-CI rules from Stage 08b, and the Stage 08A retention link.
+- **Outside the SYNC blocks:** PHPUnit 13.5 and Paratest 7.31 in the stack table; the make table merged into one table with the new targets (`staging-verify`, `staging-collect-logs`, `production-key`, `audit`) and the changed meaning of `make test` and `make ci`; `outbox:relay` in the `scheduler` row; `CLEANUP_TIME_BUDGET_SECONDS`, `RABBITMQ_CONNECTION_TIMEOUT` and `MAIL_TIMEOUT` in the env tables; the `none` mode of the E2E selector for documentation-only changes; the process-only health checks of `scheduler` and `queue-worker`.
+
+### Decisions
+
+- **Tags in examples.** `deploy.sh` pulls the tag exactly as given, and the registry holds `sha-<full SHA>`, the branch name, `X.Y.Z` (no `v`) and `latest`. The README therefore shows `sha-<full SHA>` or `1.2.3`, and `TAG=` (the Makefile also accepts `IMAGE_TAG`). `v1.2.3` would pass the label check but fail the pull.
+- **`APP_IMAGE`.** `.env.example` keeps the placeholder `ghcr.io/OWNER/documents-safe-app`, which is not the published name. The README tells the reader to set `ghcr.io/monikon22/documents-safe-service-app`. Editing `.env.example` was outside this stage: **open item for the owner.**
+- **CI claims are limited to the evidence.** Only a push run is recorded as green on GitHub. The nightly schedule, a `v*` tag push, the observed skip of a documentation-only push and a real (non dry-run) retention run are not in any decisions file, so the README lists them as not part of the check. The skip rules are described from the GitHub documentation; the push that carries these README commits is their first live test.
+- **One merged make table** instead of three tables with SYNC markers, in both files.
+- **No Nginx configuration** is given: the owner's advice is untested.
+
+### Verification
+
+Run on the final files:
+
+| Check | Result |
+|---|---|
+| `grep -c SYNC README.md README.ru.md` | 0 and 0 |
+| every `make <target>` inside backticks or code fences against `make help` (WSL Debian, 34 targets) | 34 distinct targets used, none missing, in both files |
+| every `scripts/`, `docker/`, `.github/`, `tests/`, `decisions/`, `docs/`, `config/`, `app/`, `docker-compose*.yml`, `AGENTS.md`, `playwright.config.ts` path and every relative link | 36 paths, all exist, in both files |
+| structure of the two files (headings, anchors, table separators and row widths, list items, internal links, fence languages, `bash` code) | identical; the only difference is the translated image alt text |
+| em dashes | none in either file; each paragraph and list item is within the one-dash limit |
+
+Not done: Mermaid diagrams were not rendered, and no Docker stack, make target or workflow was run for this stage (documentation only). The numbers in the README come from the decisions files, not from new measurements.

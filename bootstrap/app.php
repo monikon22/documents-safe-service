@@ -1,15 +1,23 @@
 <?php
 
+use App\Http\Controllers\HealthController;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        then: function (): void {
+            // Readiness probe. Registered outside the web group on purpose:
+            // no session, cookies or CSRF, so a Redis outage shows up as a
+            // 503 here instead of an error from the session middleware.
+            Route::get('/health', HealthController::class)->name('health');
+        },
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // This callback runs before the configuration is loaded, so the

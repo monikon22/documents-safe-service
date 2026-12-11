@@ -24,3 +24,15 @@ companion_file() {
         printf '%s/%s' "$(dirname "$file")" "$name"
     fi
 }
+
+# env_value <env-file> <NAME>: the exported shell variable when it is set and
+# not empty (Compose gives the shell the same priority), else the value from
+# the env file.
+env_value() {
+    local file="$1" name="$2"
+    if [[ -n "${!name:-}" ]]; then
+        printf '%s' "${!name}"
+    else
+        read_var "$file" "$name"
+    fi
+}

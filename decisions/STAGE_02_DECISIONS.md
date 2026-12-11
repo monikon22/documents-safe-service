@@ -191,7 +191,8 @@ The whole sequence (`down -v`, `make staging`, HTTP checks, graceful stop, `make
 | `a97ad82` | build(make): add staging and test targets |
 | `297a6e4` | build(compose): make env_file optional so config validates on a fresh checkout |
 | `c6326a1` | docs(stage-02): add stage decisions draft |
-| next commit | build(docker): start the server through octane:frankenphp (reverts the direct frankenphp start of `177625b`, also fixes the Caddyfile format warning, adds `LOG_STDERR_FORMATTER` note, updates this file) |
+| `6eab13a` | build(docker): start the server through octane:frankenphp (reverts the direct start of `177625b`, formats the Caddyfile, adds the `LOG_STDERR_FORMATTER` note) |
+| next commit | docs(stage-02): record the commit hashes |
 
 ## Known limitations
 

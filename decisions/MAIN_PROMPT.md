@@ -25,7 +25,6 @@ Use the following technologies:
 - Bootstrap 5.
 - jQuery.
 - Vite.
-- Nginx.
 - Docker and Docker Compose.
 - Traefik integration.
 - Mailpit.
@@ -192,7 +191,7 @@ Laravel Octane with FrankenPHP is mandatory.
 
 Do not use PHP-FPM, Apache, RoadRunner, or Swoole as the application runtime.
 
-Configure FrankenPHP as a long-running application server behind Nginx.
+Configure FrankenPHP as a long-running application server. FrankenPHP (built on Caddy) is the only HTTP server in the stack: it serves both dynamic requests and compiled static assets. Do not add a separate web server or reverse proxy such as Nginx in front of it; production traffic reaches FrankenPHP through Traefik.
 
 Ensure that the application is compatible with Octane's persistent worker lifecycle:
 
@@ -206,7 +205,7 @@ Ensure that the application is compatible with Octane's persistent worker lifecy
 
 Expose a dedicated application health endpoint.
 
-Ensure that Laravel correctly recognizes the original scheme, host, and client address when running behind Nginx and Traefik. Trust only the intended reverse proxies.
+Ensure that Laravel correctly recognizes the original scheme, host, and client address when running behind Traefik. Trust only the intended reverse proxy.
 
 ## 5. Docker infrastructure
 
@@ -227,8 +226,7 @@ The main stack must include the following services:
 
 | Service | Responsibility |
 |---|---|
-| app | Laravel Octane with FrankenPHP |
-| nginx | Reverse proxy and static asset delivery |
+| app | Laravel Octane with FrankenPHP (dynamic requests and static asset delivery) |
 | scheduler | Laravel Scheduler |
 | rabbitmq | RabbitMQ message broker |
 | queue-worker | RabbitMQ message consumption and email delivery |
@@ -243,7 +241,7 @@ Running `docker compose build` must not build the application image separately f
 
 Use service-specific commands or entrypoints to determine the container's runtime responsibility.
 
-Use a dedicated lightweight Nginx image containing the matching compiled frontend assets.
+The application image contains the matching compiled frontend assets; there is no separate web server image.
 
 Use the official RabbitMQ image. Do not bundle RabbitMQ into the PHP application image.
 
@@ -316,26 +314,23 @@ Requirements:
 
 The resulting images must be suitable for both local deployment and GitHub Container Registry publication.
 
-Build the application and Nginx images from the same source revision so that backend templates and the frontend asset manifest remain consistent.
+Build the backend code and the frontend assets into the same application image from the same source revision so that Blade templates and the frontend asset manifest remain consistent.
 
-## 6. Nginx and frontend assets
+## 6. FrankenPHP HTTP server and frontend assets
 
-### 6.1. Nginx configuration
+### 6.1. FrankenPHP (Caddy) configuration
 
-Configure Nginx as a reverse proxy in front of Laravel Octane and FrankenPHP.
+FrankenPHP, through its embedded Caddy server, is the only HTTP server of the application. Configure it (for example with a custom Caddyfile passed to Octane) so that it:
 
-Nginx must:
+- Serves compiled static frontend assets directly from the public directory without booting Laravel.
+- Passes dynamic requests to the Octane worker.
+- Supports asynchronous file uploads.
+- Configures request body size and reasonable timeout limits.
+- Configures compression where appropriate.
+- Exposes a health endpoint.
+- Prevents direct access to sensitive application files and private uploaded files: only the `public/` directory is web-accessible, and dotfiles are denied.
 
-- Serve compiled static frontend assets directly.
-- Proxy dynamic requests to the application service.
-- Forward the necessary HTTP headers.
-- Support asynchronous file uploads.
-- Configure request body size and reasonable timeout limits.
-- Configure compression where appropriate.
-- Expose a health endpoint.
-- Prevent direct access to sensitive application files and private uploaded files.
-
-Do not configure Nginx to use FastCGI or PHP-FPM.
+Do not add Nginx, Apache, FastCGI, or PHP-FPM to the stack.
 
 ### 6.2. Asset versioning and caching
 
@@ -352,11 +347,11 @@ Requirements:
 - Ensure that frontend changes invalidate the corresponding cached assets automatically.
 - Ensure the asset manifest and actual compiled assets always belong to the same build.
 
-The maximum upload size enforced by Laravel must remain consistent with PHP, FrankenPHP, and Nginx limits, accounting for multipart request overhead.
+The maximum upload size enforced by Laravel must remain consistent with PHP and FrankenPHP (Caddy) limits, accounting for multipart request overhead.
 
 ## 7. Traefik integration
 
-Configure Traefik Docker provider labels on the Nginx service.
+Configure Traefik Docker provider labels on the `app` service.
 
 The application must support deployment behind an existing external Traefik instance.
 
@@ -380,7 +375,7 @@ Omit certificate resolver labels when automatic certificate generation is disabl
 
 Do not rely on unsupported conditional expressions in Docker Compose variable interpolation. Use a dedicated Compose override or another reliable configuration mechanism where necessary.
 
-Ensure that Nginx joins the configured external Traefik network when Traefik integration is enabled.
+Ensure that the `app` service joins the configured external Traefik network when Traefik integration is enabled.
 
 Local and staging deployments must remain functional without an external Traefik instance or a pre-existing external Docker network.
 
@@ -402,8 +397,7 @@ The staging environment must enable the `internal-dbs` profile by default.
 
 It must include:
 
-- Laravel application.
-- Nginx.
+- Laravel application (Octane + FrankenPHP).
 - Scheduler.
 - RabbitMQ.
 - Queue consumer.
@@ -594,8 +588,8 @@ The production deployment process must:
 
 1. Validate environment variables and Docker Compose configuration.
 2. Prevent concurrent deployment executions using an appropriate deployment lock.
-3. Pull the selected application and Nginx image versions from GHCR.
-4. Verify that the application and Nginx images belong to the same release.
+3. Pull the selected application image version from GHCR.
+4. Verify that the pulled application image belongs to the requested release (for example through OCI revision/version labels).
 5. Start missing infrastructure services without unnecessarily recreating existing containers.
 6. Execute database migrations once using the new application image.
 7. Perform a health-check-based rolling update of the HTTP application services using `docker rollout`.
@@ -609,7 +603,7 @@ Do not restart MySQL, Redis, or RabbitMQ during application releases unless expl
 
 ### Zero-downtime compatibility
 
-Ensure that both `app` and `nginx` support temporary horizontal scaling during deployment.
+Ensure that the `app` service supports temporary horizontal scaling during deployment.
 
 Requirements:
 
@@ -619,7 +613,7 @@ Requirements:
 - Configure meaningful readiness and health checks.
 - Configure graceful shutdown and request draining.
 - Use an appropriate container stop grace period.
-- Ensure that Nginx dynamically resolves application replicas through Docker DNS and does not retain stale upstream container addresses.
+- Ensure that Traefik stops routing to an old `app` container (for example through a failing health check during draining) before that container is stopped.
 - Prevent incoming traffic from reaching application instances that are not ready.
 - Allow existing requests, including active file uploads, to complete before terminating old containers.
 - Ensure that sessions, cache, and uploaded files remain available across application replicas.
@@ -636,7 +630,7 @@ Do not execute destructive database migrations as part of an ordinary zero-downt
 
 Do not apply rolling updates indiscriminately to every Docker Compose service.
 
-- `app` and `nginx`: health-check-based rolling updates.
+- `app`: health-check-based rolling updates.
 - `scheduler`: controlled recreation with overlap prevention.
 - `queue-worker`: graceful shutdown and recreation, allowing active jobs to complete or be safely retried.
 - `rabbitmq`, `mysql`, `redis`: excluded from routine application deployments.
@@ -651,8 +645,8 @@ Implement rollback support through immutable GHCR image tags.
 The rollback command must:
 
 - Accept an explicit release tag or commit SHA.
-- Pull the corresponding application and Nginx images.
-- Verify image availability and release consistency.
+- Pull the corresponding application image.
+- Verify image availability and that the image belongs to the requested release.
 - Restore the selected application version using the same rolling deployment mechanism.
 - Preserve persistent volumes and application data.
 - Update background services to the selected release.
@@ -892,7 +886,7 @@ Use Docker Buildx and BuildKit.
 Implement:
 
 - GitHub Actions build cache or registry-backed build cache.
-- Separate cache scopes for application and Nginx images.
+- Separate cache scopes for the application image and other build targets (for example the development/test image).
 - Efficient Composer dependency caching.
 - Efficient Node.js dependency caching.
 - Reuse of unchanged Docker build stages.
@@ -905,7 +899,6 @@ Avoid rebuilding the same application image independently for app, scheduler, an
 Publish custom Docker images to GitHub Container Registry:
 
 - `ghcr.io/<owner>/<repository>-app`
-- `ghcr.io/<owner>/<repository>-nginx`
 
 Use appropriate image tags:
 
@@ -1053,7 +1046,7 @@ The implementation is considered complete only when:
 - No host-level PHP or Node.js installation is required.
 - MySQL migrations and staging seeders run automatically.
 - Laravel is served through Octane and FrankenPHP.
-- Nginx serves content-hashed static assets with appropriate cache headers.
+- FrankenPHP serves content-hashed static assets with appropriate cache headers.
 - PDF and DOCX files can be uploaded asynchronously.
 - Uploaded files survive container recreation.
 - File metadata is correctly stored in MySQL.

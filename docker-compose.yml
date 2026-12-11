@@ -87,18 +87,21 @@ services:
 
   queue-worker:
     <<: *app-service
-    # The queue is declared first (idempotent): consuming a queue that does
-    # not exist yet fails. --max-time makes the worker exit hourly (the
-    # restart policy brings it back), which bounds its memory use. SIGTERM
-    # lets the current job finish.
+    # messaging:setup declares the queues first (idempotent, same arguments the
+    # library uses): consuming a queue that does not exist fails, and the
+    # dead-letter routing must exist before the first failed message.
+    # --max-time makes the worker exit hourly (the restart policy brings it
+    # back), which bounds its memory use. --prefetch-count=1 keeps at most one
+    # unacknowledged message in the worker, so a hard kill redelivers one job.
+    # SIGTERM lets the current job finish, then the worker exits with 0.
     command:
       - sh
       - -c
       - >-
-        php artisan rabbitmq:queue-declare "$${RABBITMQ_QUEUE:-notifications}" rabbitmq &&
+        php artisan messaging:setup &&
         exec php artisan rabbitmq:consume rabbitmq
         --queue="$${RABBITMQ_QUEUE:-notifications}"
-        --tries=5 --timeout=60 --max-time=3600 --sleep=1
+        --tries=5 --timeout=60 --max-time=3600 --sleep=1 --prefetch-count=1
     volumes:
       - documents-storage:/app/storage/app/private
     stop_grace_period: 70s

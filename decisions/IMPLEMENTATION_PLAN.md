@@ -20,11 +20,13 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 06s | E2E scaffold: Playwright config, runner image, support helpers, make targets, CI job (passes with no specs) | 04, 05, 06a | done | [STAGE_06S](STAGE_06S_DECISIONS.md) |
 | 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
 | 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | done (first GitHub run pending) | [STAGE_08](STAGE_08_DECISIONS.md) |
-| 09f | Documentation final sync (first release, without E2E specs) | 08 | pending | — |
+| 08b | CI skip for documentation: `[skip ci]` convention (GitHub native) documented in AGENTS.md and README, `paths-ignore` for docs-only changes (`README*.md`, `decisions/**`, `docs/**`) on push/pull_request, note about required status checks | 08 (after the first GitHub run) | pending | — |
+| 09f | Documentation final sync (first release, without E2E specs) | 08, 08b | pending | — |
 | 06 | Playwright E2E specs (owner: last stage, after the first release) | 06s, 09f | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 
 **Requirement changes**
+- 2026-12-11 — Owner: documentation-only changes must not run the CI pipeline (`[skip ci]` support). Implemented as stage 08b after the first GitHub run.
 - 2026-12-11 — Owner: ship the first release without E2E specs. CI and the E2E scaffold (config, runner image, helpers, make targets, CI job) come now; the Playwright specs are the last stage.
 - 2026-12-11 — Nginx removed from the stack by the project owner (MAIN_PROMPT updated). FrankenPHP/Caddy serves both PHP and static assets; Traefik routes directly to `app`; only one custom image (`-app`) is built and published.
 

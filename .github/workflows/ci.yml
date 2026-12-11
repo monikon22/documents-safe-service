@@ -1,0 +1,333 @@
+name: CI
+
+# Pipeline overview (decisions/STAGE_08_DECISIONS.md has the rationale):
+#
+#   quality ─┐ unit ─┐ integration ─┐ assets ─┐       independent, run in parallel
+#   build ───┴─ staging-e2e (needs build) ─────┴── publish (push only, needs all of them)
+#   build ── security (nightly and manual runs only)
+#
+# The `app` image is built once (`build`), saved as an artifact, loaded by the E2E
+# job, which tests exactly that image, and pushed unchanged by `publish`.
+# Everything that has a Make target calls it, so a local `make ci` is the same pipeline.
+#
+# Triggers
+#   push      main and v* tags only (a branch with a pull request is covered by the
+#             pull_request run; branches without one get no run until they open one)
+#   schedule  nightly at 02:00 UTC: full E2E suite on chromium, firefox and webkit,
+#             security audits and the Trivy image scan
+#   workflow_dispatch  manual: choose the E2E scope and the browsers
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  schedule:
+    - cron: '0 2 * * *' # 02:00 UTC every day
+  workflow_dispatch:
+    inputs:
+      e2e_scope:
+        description: 'E2E scope: full suite or only the specs affected by the changes (compared with origin/main)'
+        type: choice
+        options: [full, affected]
+        default: full
+      browsers:
+        description: 'Playwright projects, comma separated (chromium, firefox, webkit, mobile-chromium)'
+        type: string
+        default: 'chromium,firefox,webkit'
+
+# Least privilege: jobs only read the repository. `publish` is the one job that
+# gets `packages: write`.
+permissions:
+  contents: read
+
+# Cancelling happens per job, not per workflow: a workflow-level group with
+# cancel-in-progress would also kill a running GHCR publish. Pushes and pull
+# requests cancel the jobs of the run they supersede; scheduled and manual runs
+# have their own group and are never cancelled. `publish` has a group of its
+# own that never cancels.
+env:
+  # Same name and tag everywhere: the image built here is loaded as this tag.
+  TEST_IMAGE: documents-safe-dev:ci
+  SKIP_BUILD: '1'
+
+jobs:
+  quality:
+    name: Lint and static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: ci-quality-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/dev-image
+      - run: make lint
+      - run: make analyse
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: ci-unit-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/dev-image
+      - run: make test-unit
+
+  integration:
+    name: Feature and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: ci-integration-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/dev-image
+      - run: make test-integration
+      - name: Tear down the stack
+        if: always()
+        run: make staging-destroy
+
+  assets:
+    name: Frontend assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: ci-assets-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The one job with a host-side install; it needs the npm cache. The image build
+      # runs the same `npm ci` and `npm run build` inside the Dockerfile.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.0' # the Dockerfile's NODE_IMAGE
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Check the build output
+        run: test -s public/build/manifest.json
+      # Typechecks the E2E helpers: with no specs yet nothing else loads them.
+      - run: npm run typecheck
+
+  build:
+    name: Build the app image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: ci-build-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    outputs:
+      image_id: ${{ steps.loaded.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Warms the `dev` layer cache (scope dev) that the test jobs read.
+      - uses: ./.github/actions/dev-image
+        with:
+          cache-to: 'true'
+
+      # The version label is what scripts/deploy.sh compares with the deployed tag:
+      # the semver of a v* tag, else sha-<commit>. The revision label is the full SHA.
+      - name: Work out the version label
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF_TYPE" == "tag" && "$REF_NAME" =~ ^v[0-9] ]]; then
+            echo "version=${REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=sha-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Built once. The docker exporter writes a plain image tarball: no attestation
+      # manifests (provenance and SBOM are off), so `docker push` of the loaded image
+      # creates no extra GHCR versions for the retention workflow to track.
+      - name: Build the app image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: app
+          build-args: |
+            APP_REVISION=${{ github.sha }}
+            APP_VERSION=${{ steps.version.outputs.version }}
+          tags: documents-safe-app:ci
+          outputs: type=docker,dest=${{ runner.temp }}/app-image.tar
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,scope=app,mode=max,ignore-error=true
+
+      # The id the later jobs compare with, taken the way they take it (docker image
+      # inspect after docker load), so it is the same on any image store.
+      - name: Record the image id
+        id: loaded
+        run: |
+          docker load --input "$RUNNER_TEMP/app-image.tar"
+          echo "image_id=$(docker image inspect documents-safe-app:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-image
+          path: ${{ runner.temp }}/app-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  staging-e2e:
+    name: Staging stack and E2E
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: ci-staging-e2e-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && (github.event.pull_request.number || github.ref) || github.run_id }}
+      cancel-in-progress: true
+    env:
+      # The staging compose files run ${APP_IMAGE}:${IMAGE_TAG}; the loaded image is
+      # documents-safe-app:ci and `make staging` must not build another one.
+      IMAGE_TAG: ci
+      STAGING_NO_BUILD: '1'
+      E2E_SKIP_BUILD: '1'
+      E2E_IMAGE: documents-safe-e2e:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the affected-spec selection needs the history
+          persist-credentials: false
+
+      - name: Download the image built by the build job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-image
+          path: ${{ runner.temp }}
+
+      - name: Load the image and check what was built
+        env:
+          EXPECTED_ID: ${{ needs.build.outputs.image_id }}
+        run: |
+          docker load --input "$RUNNER_TEMP/app-image.tar"
+          actual="$(docker image inspect documents-safe-app:ci --format '{{.Id}}')"
+          if [[ "$actual" != "$EXPECTED_ID" ]]; then
+            echo "::error::loaded image $actual is not the built image $EXPECTED_ID"
+            exit 1
+          fi
+          docker image inspect documents-safe-app:ci \
+            --format 'revision={{index .Config.Labels "org.opencontainers.image.revision"}} version={{index .Config.Labels "org.opencontainers.image.version"}}'
+          [[ "$(docker image inspect documents-safe-app:ci --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == "$GITHUB_SHA" ]]
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The Playwright runner image (scope e2e): npm ci layer cached on the lock file.
+      - name: Build the E2E runner image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: tests/e2e/Dockerfile
+          load: true
+          tags: documents-safe-e2e:ci
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=e2e
+          cache-to: type=gha,scope=e2e,mode=max,ignore-error=true
+
+      - name: Start staging
+        run: make staging
+
+      - name: Verify migrations, seed data and readiness
+        env:
+          EXPECT_APP_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+        run: make staging-verify
+
+      - name: Choose the E2E run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_SCOPE: ${{ inputs.e2e_scope }}
+          INPUT_BROWSERS: ${{ inputs.browsers }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            schedule) scope=full; browsers=chromium,firefox,webkit ;;
+            workflow_dispatch) scope="$INPUT_SCOPE"; browsers="$INPUT_BROWSERS" ;;
+            *) scope=affected; browsers=chromium ;;
+          esac
+          if [[ ! "$scope" =~ ^(full|affected)$ || ! "$browsers" =~ ^[a-z,-]+$ ]]; then
+            echo "::error::invalid E2E scope or browsers"
+            exit 1
+          fi
+          # The Git base the affected specs are computed against. An unknown base
+          # (new branch, force-push) makes the selector run the full suite.
+          case "$EVENT" in
+            pull_request) base="origin/$BASE_REF" ;;
+            push) base="$BEFORE" ;;
+            *) base="origin/main" ;;
+          esac
+          {
+            echo "scope=$scope"
+            echo "browsers=$browsers"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run Playwright
+        env:
+          SCOPE: ${{ steps.plan.outputs.scope }}
+          E2E_PROJECTS: ${{ steps.plan.outputs.browsers }}
+          E2E_BASE_REF: ${{ steps.plan.outputs.base }}
+          # The selector always picks the full suite for schedule and workflow_dispatch;
+          # a manual "affected" run asks for the push behaviour explicitly.
+          E2E_EVENT: ${{ github.event_name == 'workflow_dispatch' && 'push' || github.event_name }}
+          E2E_REPORT_DIR: ${{ runner.temp }}/e2e
+        run: |
+          if [[ "$SCOPE" == "full" ]]; then
+            make test-e2e
+          else
+            make test-e2e-affected
+          fi
+
+      - name: Collect the service logs (secrets redacted)
+        if: always()
+        run: make staging-collect-logs LOG_DIR="$RUNNER_TEMP/staging-logs"
+
+      - name: Upload the Playwright report and test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright
+          # playwright-report: HTML report; test-results: traces, screenshots, videos, junit.xml
+          path: ${{ runner.temp }}/e2e
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload the service logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-logs
+          path: ${{ runner.temp }}/staging-logs
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Tear down staging
+        if: always()
+        run: make staging-destroy

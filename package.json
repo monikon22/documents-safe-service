@@ -5,14 +5,17 @@
     "type": "module",
     "scripts": {
         "build": "vite build",
-        "dev": "vite"
+        "dev": "vite",
+        "typecheck": "tsc -p tests/e2e/tsconfig.json"
     },
     "devDependencies": {
         "@playwright/test": "1.66.0",
         "@popperjs/core": "2.11.8",
+        "@types/node": "26.6.12",
         "bootstrap": "5.3.9",
         "jquery": "4.1.0",
         "laravel-vite-plugin": "3.2.1",
+        "typescript": "7.0.2",
         "vite": "8.4.2"
     }
 }

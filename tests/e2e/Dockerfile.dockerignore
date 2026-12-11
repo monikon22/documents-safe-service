@@ -1,0 +1,12 @@
+# Allow list for tests/e2e/Dockerfile (BuildKit prefers this file over the root
+# .dockerignore, which keeps tests/e2e out of the application image).
+*
+!package.json
+!package-lock.json
+!.npmrc
+!playwright.config.ts
+!scripts/e2e-affected.mjs
+!tests/e2e
+!tests/Fixtures/files
+tests/e2e/Dockerfile*
+tests/e2e/specs/.gitkeep

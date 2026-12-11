@@ -47,3 +47,27 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+
+  # Playwright runner (scripts/run-e2e.sh). Built from tests/e2e/Dockerfile with
+  # the specs baked in, no bind mount; reports are copied out with `docker cp`.
+  # It joins the staging network and talks to the services by name.
+  e2e:
+    profiles: ["e2e"]
+    build:
+      context: .
+      dockerfile: tests/e2e/Dockerfile
+    image: ${E2E_IMAGE:-documents-safe-e2e:local}
+    environment:
+      E2E_BASE_URL: http://app:8000
+      E2E_MAILPIT_URL: http://mailpit:8025
+      # Empty values mean "use the default" (50% of the CPUs, no retries).
+      E2E_WORKERS: ${E2E_WORKERS:-}
+      CI: ${CI:-}
+    init: true
+    # Chromium needs a shared IPC namespace (Playwright docker guidance).
+    ipc: host
+    depends_on:
+      app:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy

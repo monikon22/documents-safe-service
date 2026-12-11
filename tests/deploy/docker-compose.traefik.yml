@@ -1,0 +1,37 @@
+# Local Traefik for the rollout smoke test (scripts/smoke-rollout.sh). It plays
+# the part of the "existing external Traefik" of a real deployment: Docker
+# provider on the host socket, one plain HTTP entrypoint, published on the
+# loopback interface only. Not for production use.
+#
+# The network documents-safe-smoke-edge is created by the smoke script; the
+# application stack joins it through docker-compose.traefik.yml.
+
+name: documents-safe-smoke-traefik
+
+services:
+  traefik:
+    image: traefik:v3.8.2
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --ping=true
+      - --log.level=INFO
+      - --accesslog=true
+      - --accesslog.format=json
+    ports:
+      - "127.0.0.1:18081:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks:
+      - edge
+
+networks:
+  edge:
+    name: documents-safe-smoke-edge
+    external: true

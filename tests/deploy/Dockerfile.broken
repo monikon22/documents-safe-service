@@ -1,0 +1,15 @@
+# The "failed readiness" image of the rollout smoke test: the smoke-b release
+# with a start command that keeps the container running without ever serving
+# /health. Its labels still match the tag, so the deployment gets as far as the
+# readiness gate, where it has to fail.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG APP_VERSION=smoke-broken
+LABEL org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${APP_VERSION}"
+ENV APP_REVISION=${APP_VERSION} \
+    APP_VERSION=${APP_VERSION}
+
+# The entrypoint still publishes the assets, then runs this instead of Octane.
+CMD ["sleep", "3600"]

@@ -1,11 +1,30 @@
 <?php
 
 use App\Http\Controllers\DocumentController;
+use App\Http\Controllers\DocumentPageController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
-});
+/*
+|--------------------------------------------------------------------------
+| Pages
+|--------------------------------------------------------------------------
+|
+| HTML pages only. The JSON API lives in a separate block below.
+|
+*/
+
+Route::get('/', [DocumentPageController::class, 'upload'])->name('documents.upload');
+Route::get('/documents', [DocumentPageController::class, 'index'])->name('documents.index');
+
+/*
+|--------------------------------------------------------------------------
+| JSON API
+|--------------------------------------------------------------------------
+|
+| Same "web" middleware as the pages: session + CSRF (jQuery sends the
+| X-CSRF-TOKEN header from the page meta tag).
+|
+*/
 
 Route::prefix('api')->name('api.')->group(function (): void {
     Route::get('documents', [DocumentController::class, 'index'])->name('documents.index');

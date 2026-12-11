@@ -366,3 +366,79 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           format: table
+
+  publish:
+    name: Publish the tested image to GHCR
+    needs: [quality, unit, integration, assets, build, staging-e2e]
+    # Only pushes (main, v* tags). Scheduled and manual runs rebuild a commit that a push
+    # already published; pushing again would move the immutable sha-<commit> tag to a new
+    # digest. Pull requests never get here, so forks never see a token with write access.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    # One publication at a time, never cancelled half way: a cancelled push could leave
+    # a branch or latest tag pointing at a different image than the sha tag.
+    concurrency:
+      group: ghcr-publish
+      cancel-in-progress: false
+    steps:
+      - name: Download the tested image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-image
+          path: ${{ runner.temp }}
+
+      - name: Load the image and check it is the tested one
+        env:
+          EXPECTED_ID: ${{ needs.build.outputs.image_id }}
+        run: |
+          docker load --input "$RUNNER_TEMP/app-image.tar"
+          actual="$(docker image inspect documents-safe-app:ci --format '{{.Id}}')"
+          if [[ "$actual" != "$EXPECTED_ID" ]]; then
+            echo "::error::loaded image $actual is not the tested image $EXPECTED_ID"
+            exit 1
+          fi
+
+      - name: Work out the image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-app" >> "$GITHUB_OUTPUT"
+
+      - name: Compute the tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the tags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            # sha-<commit> is immutable: a re-run never moves it.
+            if [[ "${tag##*:}" == sha-* ]] && docker manifest inspect "$tag" >/dev/null 2>&1; then
+              echo "$tag already exists, left as it is"
+              continue
+            fi
+            docker tag documents-safe-app:ci "$tag"
+            docker push "$tag"
+            echo "pushed $tag"
+          done <<< "$TAGS"
+          docker image inspect documents-safe-app:ci --format 'image id {{.Id}}' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$TAGS" >> "$GITHUB_STEP_SUMMARY"

@@ -65,6 +65,9 @@
 			X-Content-Type-Options nosniff
 			X-Frame-Options DENY
 			Referrer-Policy strict-origin-when-cross-origin
+			# Scripts, styles and fetch calls come from this origin only (Vite
+			# output is external files). Bootstrap draws its icons with data: URIs.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		}
 
 		# Dotfiles (.env, .git, the asset manifests directory) and direct

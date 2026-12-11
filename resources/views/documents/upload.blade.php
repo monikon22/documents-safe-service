@@ -6,7 +6,7 @@
     <div data-page="upload"
          data-upload-max-bytes="{{ $uploadMaxBytes }}"
          data-retention-seconds="{{ $retentionSeconds }}"
-         class="mx-auto" style="max-width: 40rem;">
+         class="upload-page mx-auto">
         <h1 class="h3 mb-3">Upload a document</h1>
 
         <div class="card shadow-sm">
@@ -25,7 +25,7 @@
 
                     <div class="progress mb-3 d-none" data-testid="upload-progress" role="progressbar"
                          aria-label="Upload progress" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
-                        <div class="progress-bar" style="width: 0%">0%</div>
+                        <div class="progress-bar">0%</div>
                     </div>
 
                     <button type="submit" class="btn btn-primary" data-testid="upload-submit">

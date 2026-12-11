@@ -29,6 +29,8 @@ return [
 
     'upload_rate_limit_per_minute' => (int) env('UPLOAD_RATE_LIMIT_PER_MINUTE', 30),
 
+    'delete_rate_limit_per_minute' => (int) env('DELETE_RATE_LIMIT_PER_MINUTE', 60),
+
     'docx_max_entries' => (int) env('DOCX_MAX_ENTRIES', 1000),
 
     'docx_max_uncompressed_bytes' => (int) env('DOCX_MAX_UNCOMPRESSED_BYTES', 100 * 1024 * 1024),

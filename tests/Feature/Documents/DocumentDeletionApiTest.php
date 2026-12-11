@@ -112,4 +112,24 @@ class DocumentDeletionApiTest extends TestCase
         $this->assertNotNull($document->fresh()?->purged_at);
         $this->assertSame(1, DocumentDeletionEvent::count());
     }
+
+    public function test_deletions_are_rate_limited_per_ip(): void
+    {
+        config(['documents.delete_rate_limit_per_minute' => 2]);
+
+        foreach (range(1, 2) as $ignored) {
+            $this->deleteJson("/api/documents/{$this->documentWithFile()->id}")->assertNoContent();
+        }
+
+        $this->deleteJson("/api/documents/{$this->documentWithFile()->id}")
+            ->assertStatus(429)
+            ->assertHeader('Retry-After');
+
+        // Another client has its own budget.
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+            ->deleteJson("/api/documents/{$this->documentWithFile()->id}")
+            ->assertNoContent();
+
+        $this->assertSame(3, DocumentDeletionEvent::count());
+    }
 }

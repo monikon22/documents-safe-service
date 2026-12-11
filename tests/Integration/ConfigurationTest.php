@@ -21,7 +21,8 @@ class ConfigurationTest extends TestCase
     {
         $keys = [
             'disk', 'upload_max_bytes', 'retention_seconds', 'per_page', 'cleanup_batch_size',
-            'outbox_batch_size', 'upload_rate_limit_per_minute', 'docx_max_entries',
+            'outbox_batch_size', 'upload_rate_limit_per_minute', 'delete_rate_limit_per_minute',
+            'docx_max_entries',
             'docx_max_uncompressed_bytes', 'testing_endpoints', 'notification_email',
         ];
 

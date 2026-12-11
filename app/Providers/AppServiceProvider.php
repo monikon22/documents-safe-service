@@ -42,5 +42,9 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('uploads', fn (Request $request): Limit => Limit::perMinute(
             (int) config('documents.upload_rate_limit_per_minute'),
         )->by((string) $request->ip()));
+
+        RateLimiter::for('deletions', fn (Request $request): Limit => Limit::perMinute(
+            (int) config('documents.delete_rate_limit_per_minute'),
+        )->by((string) $request->ip()));
     }
 }

@@ -1,5 +1,14 @@
 @import 'bootstrap/dist/css/bootstrap.min.css';
 
+/* The page CSP forbids style attributes, so these live here. */
+.upload-page {
+    max-width: 40rem;
+}
+
+.progress-bar {
+    width: 0;
+}
+
 /* Upload drop zone */
 .dropzone {
     border: 2px dashed var(--bs-border-color);

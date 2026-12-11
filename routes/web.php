@@ -33,5 +33,6 @@ Route::prefix('api')->name('api.')->group(function (): void {
         ->name('documents.store');
     Route::delete('documents/{id}', [DocumentController::class, 'destroy'])
         ->whereUlid('id')
+        ->middleware('throttle:deletions')
         ->name('documents.destroy');
 });

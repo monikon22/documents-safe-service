@@ -37,6 +37,9 @@ services:
     init: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    volumes:
+      # The seeder writes its sample files onto the documents volume.
+      - documents-storage:/app/storage/app/private
     command:
       - sh
       - -c

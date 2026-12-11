@@ -6,6 +6,9 @@ import { defineConfig, devices } from '@playwright/test';
 //   E2E_WORKERS      worker count or a percentage such as 50% (default 50% of the CPUs)
 //   CI               set by GitHub Actions: two retries instead of none
 const baseURL = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
+// Playwright wants a number or a percentage string; the environment only has strings.
+const workersEnv = process.env.E2E_WORKERS;
+const workers = workersEnv ? (/^\d+$/.test(workersEnv) ? Number(workersEnv) : workersEnv) : '50%';
 
 export default defineConfig({
     testDir: 'tests/e2e/specs',
@@ -15,7 +18,7 @@ export default defineConfig({
     fullyParallel: true,
     forbidOnly: !!process.env.CI,
     retries: process.env.CI ? 2 : 0,
-    workers: process.env.E2E_WORKERS || '50%',
+    workers,
     reporter: [
         ['list'],
         ['html', { outputFolder: 'playwright-report', open: 'never' }],

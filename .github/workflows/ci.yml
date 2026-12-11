@@ -379,10 +379,12 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # One publication at a time, never cancelled half way: a cancelled push could leave
-    # a branch or latest tag pointing at a different image than the sha tag.
+    # Never cancelled half way: a cancelled push could leave a branch or latest tag
+    # pointing at a different image than the sha tag. One group per ref, because a group
+    # keeps a single pending run and would drop a queued tag publish when another main
+    # publish arrives; a tag ref has exactly one run.
     concurrency:
-      group: ghcr-publish
+      group: ghcr-publish-${{ github.ref }}
       cancel-in-progress: false
     steps:
       - name: Download the tested image

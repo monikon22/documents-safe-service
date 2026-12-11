@@ -46,7 +46,7 @@ Deploy rule (Stage 07): the label `version` is `sha-<SHA>` or the semver, `revis
 
 - **Artifact, not a temporary registry tag.** A temporary push needs `packages: write` before the tests pass and cannot work for pull requests from forks. The artifact path needs no registry credentials in test jobs and keeps "tested image = published image" provable by id.
 - **No provenance or SBOM attestation.** A tarball pushed with `docker push` is a plain manifest, so GHCR gets no attestation manifests or referrer tags. This satisfies the 08a rule (attestations stay inside an image index, none outside it) by not producing any; the cost is that no SLSA provenance is published. Adding it later means pushing from buildx instead of from the tarball.
-- **Concurrency per job.** A workflow-level group with `cancel-in-progress` would also cancel a running publish. Each job except `publish` has its own group (`ci-<job>-<PR number or ref>`, cancel true for `push` and `pull_request`; scheduled and manual runs use the run id and are never cancelled). `publish` uses `ghcr-publish`, `cancel-in-progress: false`, so publications queue and never stop half way.
+- **Concurrency per job.** A workflow-level group with `cancel-in-progress` would also cancel a running publish. Each job except `publish` has its own group (`ci-<job>-<PR number or ref>`, cancel true for `push` and `pull_request`; scheduled and manual runs use the run id and are never cancelled). `publish` uses `ghcr-publish-<ref>` with `cancel-in-progress: false`: a running publication is never stopped. A group holds one running and one pending job, so a single shared group would let a newer `main` publish cancel a queued `v*` tag publish; per ref, only a second push to the same branch can replace a pending publish of that branch. A `main` run and a tag run of the same commit can overlap and race on the `sha-` existence check; the later push can then move `sha-<SHA>` to its own, separately built image of the same commit.
 - **Push only on `main` and `v*` tags.** A branch with an open pull request would otherwise run twice (push and pull_request). Branches without a pull request get no CI until one opens.
 - **`publish` runs on `push` only.** A scheduled or manual run rebuilds a commit that a push has already published; a rebuild is not bit-identical, so it would give `sha-<SHA>` a second digest. Pull requests never reach the job and the `packages: write` permission exists on that job only. Manual runs on other branches therefore do not publish.
 - **`security` is outside the publish gate.** New advisories can turn the nightly red without any change of ours; an unrelated release must not be blocked. It fails the nightly run instead.
@@ -95,13 +95,21 @@ Make targets and commands the workflow calls, each executed locally (project `do
 | `npm ci`, `npm run build`, manifest check, `npm run typecheck` | in a `node:26.15.0-alpine` container (files streamed through `tar`, no bind mount): ok |
 | `docker buildx build --target app ... --output type=docker,dest=` with the CI build arguments, `docker load` | tarball 258 MB, labels `version=sha-<SHA> revision=<SHA>` |
 | `make staging` with `IMAGE_TAG=ci STAGING_NO_BUILD=1` on the loaded image | no build, stack healthy |
-| `make staging-verify` with `EXPECT_APP_IMAGE_ID` | 12 checks ok: services, `init` exited 0, 4 of 4 migrations, 2 of 2 seed rows, `/health` ok, `/up`, all four PHP services run the loaded image; a wrong id fails with exit 1 |
+| `make staging-verify` with `EXPECT_APP_IMAGE_ID` | 16 checks ok: services, `init` exited 0, 4 of 4 migrations, 2 of 2 seed rows, `/health` ok, `/up`, all four PHP services run the loaded image; a wrong id fails with exit 1 |
 | `make test-e2e`, `make test-e2e-affected` | pass with 0 specs; with the throwaway spec on all four projects; selection cases in the 06s file |
 | `make staging-collect-logs` | eight service logs and `ps.txt`, no password value found |
 | `make audit` | composer: no advisories; npm audit `--omit=dev`: 0 vulnerabilities |
 | `make staging-destroy` | run at the end of the stage |
+| `make test` | not run (its parts are: unit and integration inside `make ci`, `make test-e2e` separately); `make ci` and `make test` leave the full staging stack running, like `make staging` |
+| `E2E_BASE_REF=<all-zero SHA>` (a tag push, new branch) | not run end to end; the unresolvable-base path is the same code as the "no base" fallback (`git rev-parse --verify` fails, full suite) |
 
 Not executable locally: the GitHub cache backend, `upload-artifact`/`download-artifact`, GHCR login and push, `metadata-action` output, the Trivy scan, concurrency groups and the real `github.event.before`/`base_ref` values.
+
+### Watch on the first run
+
+- Runner disk: the 258 MB tarball is loaded next to the builder copy, the app image, MySQL and the 3.8 GB e2e image.
+- `up --wait` with the exited `init` container on the runner's Compose version (it works with Compose 5.1 locally).
+- Cache scopes: the first run builds `dev`, `app` and `e2e` cold.
 
 ### Verify after the first push
 

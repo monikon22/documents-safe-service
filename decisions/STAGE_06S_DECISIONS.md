@@ -4,7 +4,7 @@ The first release ships without Playwright specs. This stage builds everything a
 
 ## Implemented functionality
 
-- `playwright.config.ts` (root). `testDir: tests/e2e/specs`, projects `chromium`, `firefox`, `webkit`, `mobile-chromium` (Pixel 7), `baseURL` from `E2E_BASE_URL`, `fullyParallel`, workers from `E2E_WORKERS` (default `50%`), retries 2 when `CI` is set and 0 otherwise, reporters `list` + `html` (`playwright-report/`) + `junit` (`test-results/junit.xml`), `trace`/`video` `retain-on-failure`, `screenshot` `only-on-failure`, output dir `test-results/`, 60 s per test.
+- `playwright.config.ts` (root). `testDir: tests/e2e/specs`, projects `chromium`, `firefox`, `webkit`, `mobile-chromium` (Pixel 7), `baseURL` from `E2E_BASE_URL`, `fullyParallel`, workers from `E2E_WORKERS` (a number, converted, or a percentage; default `50%`), retries 2 when `CI` is set and 0 otherwise, reporters `list` + `html` (`playwright-report/`) + `junit` (`test-results/junit.xml`), `trace`/`video` `retain-on-failure`, `screenshot` `only-on-failure`, output dir `test-results/`, 60 s per test.
 - `tests/e2e/support/` (strict TypeScript, no speculative helpers):
   - `files.ts`: absolute paths of `tests/Fixtures/files/*` and MIME types.
   - `api.ts`: `DocumentsApi`. It fetches `/` once for the session cookie and the CSRF meta token, uploads multipart to `/api/documents` (`upload` throws unless 201, `uploadRaw` returns the response for 422/429 assertions), `list(page)`, `remove(id)` (returns the status).

@@ -154,3 +154,12 @@ The skip itself needs GitHub: the first documentation-only push after this stage
 - The health checks say that the process exists, not that it makes progress. A scheduler that is alive but does not tick, or a consumer that hangs inside a job, stay `healthy` (`--timeout=60` of the consumer and the hourly `--max-time` limit the second case). A heartbeat written by the loop would cover it and can be added when it is needed.
 - Docker does not restart a container for `unhealthy`; the restart policy acts on exit only. The status exists for `up --wait`, `docker ps` and `scripts/deploy.sh`.
 - The pipeline never ran with these changes on GitHub. See "Not verified".
+
+## Orchestrator review and GitHub results
+
+Reviewed `060ffac`, `c90520b`, `7d9c726`, `dae7396`: process-alive health checks scanning `/proc/*/cmdline` (no procps, bracket pattern excludes the probe itself, anchored so the `sh -c` wrapper does not match); `paths-ignore` only on `push`/`pull_request`. The GitHub docs (Skipping workflow runs) state that the skip strings apply to "the commit message in a push, or the HEAD commit of a pull request" and that skipped checks stay "Pending" and block a PR when required — the convention in `AGENTS.md` is to put `[skip ci]` in the last commit of a push.
+
+GitHub Actions results (repository `monikon22/documents-safe-service`):
+- Run 48836492350 (`a6fcfa0`): quality, unit, integration, assets, build — success; staging-e2e — failure at `make staging` (`container documents-safe-staging-queue-worker-1 has no healthcheck configured`, Compose 2.38.2 on the runner); publish skipped. Root cause fixed in `060ffac`.
+- Run 48840754920 (`dae7396`): all jobs success, including staging-e2e and publish; security skipped (push event, by design).
+- Verified by the orchestrator: `ghcr.io/monikon22/documents-safe-service-app:latest` is pullable anonymously; labels `org.opencontainers.image.revision=dae7396ed5aaae4d2614afd92f48022a5d76b073`, `org.opencontainers.image.version=sha-dae7396ed5aaae4d2614afd92f48022a5d76b073`. Listing package versions needs a token with `read:packages` (not available locally).

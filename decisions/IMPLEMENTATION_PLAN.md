@@ -19,9 +19,9 @@ Every implementation agent must read sections 1–4 before touching code; contra
 | 09 | Documentation (README.md / README.ru.md) — draft | 03, 05 | done (merged) | [STAGE_09](STAGE_09_DECISIONS.md) |
 | 06s | E2E scaffold: Playwright config, runner image, support helpers, make targets, CI job (passes with no specs) | 04, 05, 06a | done | [STAGE_06S](STAGE_06S_DECISIONS.md) |
 | 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
-| 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | done (first GitHub run pending) | [STAGE_08](STAGE_08_DECISIONS.md) |
-| 08b | CI skip for documentation: `[skip ci]` convention (GitHub native) documented in AGENTS.md and README, `paths-ignore` for docs-only changes (`README*.md`, `decisions/**`, `docs/**`) on push/pull_request, note about required status checks | 08 (after the first GitHub run) | pending | — |
-| 09f | Documentation final sync (first release, without E2E specs) | 08, 08b | pending | — |
+| 08 | GitHub Actions: CI, nightly, GHCR publish | 06s, 07, 08a | done (green on GitHub, run 48840754920) | [STAGE_08](STAGE_08_DECISIONS.md) |
+| 08b | CI skip for documentation: `[skip ci]` convention (GitHub native) documented in AGENTS.md and README, `paths-ignore` for docs-only changes (`README*.md`, `decisions/**`, `docs/**`) on push/pull_request, note about required status checks | 08 (after the first GitHub run) | done | [STAGE_08B](STAGE_08B_DECISIONS.md) |
+| 09f | Documentation final sync (first release, without E2E specs) | 08, 08b | in progress | — |
 | 06 | Playwright E2E specs (owner: last stage, after the first release) | 06s, 09f | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |
 

@@ -13,3 +13,4 @@ use Illuminate\Support\Facades\Route;
 */
 
 Route::get('/', [DocumentPageController::class, 'upload'])->name('documents.upload');
+Route::get('/documents', [DocumentPageController::class, 'index'])->name('documents.index');

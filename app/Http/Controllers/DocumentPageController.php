@@ -13,4 +13,12 @@ class DocumentPageController extends Controller
             'retentionSeconds' => (int) config('documents.retention_seconds'),
         ]);
     }
+
+    public function index(): View
+    {
+        return view('documents.index', [
+            'perPage' => (int) config('documents.per_page'),
+            'retentionSeconds' => (int) config('documents.retention_seconds'),
+        ]);
+    }
 }

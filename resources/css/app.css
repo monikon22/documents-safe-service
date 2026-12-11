@@ -1,1 +1,66 @@
 @import 'bootstrap/dist/css/bootstrap.min.css';
+
+/* Upload drop zone */
+.dropzone {
+    border: 2px dashed var(--bs-border-color);
+    background-color: var(--bs-tertiary-bg);
+    transition: border-color 0.15s ease-in-out, background-color 0.15s ease-in-out;
+}
+
+.dropzone.is-dragover {
+    border-color: var(--bs-primary);
+    background-color: var(--bs-primary-bg-subtle);
+}
+
+.dropzone.is-disabled {
+    opacity: 0.65;
+}
+
+/* Alerts that receive focus programmatically do not need the default outline box. */
+.alert:focus {
+    outline: none;
+}
+
+/* Documents table: one card per document on narrow screens. */
+@media (max-width: 575.98px) {
+    .documents-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .documents-table,
+    .documents-table tbody,
+    .documents-table tr,
+    .documents-table td {
+        display: block;
+        width: 100%;
+    }
+
+    .documents-table tr {
+        padding: 0.5rem 0;
+        border-bottom: var(--bs-border-width) solid var(--bs-border-color);
+    }
+
+    .documents-table td {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.25rem 1rem;
+        border: 0;
+        text-align: right;
+    }
+
+    .documents-table td::before {
+        content: attr(data-label);
+        flex: none;
+        font-weight: 600;
+        text-align: left;
+    }
+
+    .documents-table td:last-child {
+        justify-content: flex-end;
+    }
+}

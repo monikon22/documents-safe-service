@@ -4,6 +4,8 @@
 
 A web application for storing PDF and DOCX files for a limited time. You upload a file in the browser without a page reload, it stays for 24 hours by default, and then it is deleted automatically. Every deletion, manual or automatic, sends an email notification through RabbitMQ.
 
+![Demo: uploading a DOCX, the document list, deletion with confirmation and the deletion email in Mailpit](docs/demo.gif)
+
 Contents:
 
 1. [Purpose](#purpose)

@@ -3,6 +3,7 @@
 *.pdf binary
 *.docx binary
 *.png binary
+*.gif binary
 *.jpg binary
 *.ico binary
 *.woff binary

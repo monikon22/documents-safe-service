@@ -11,6 +11,9 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <testsuite name="Integration">
+            <directory>tests/Integration</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -18,19 +21,19 @@
         </include>
     </source>
     <php>
-        <env name="APP_ENV" value="testing"/>
-        <env name="APP_MAINTENANCE_DRIVER" value="file"/>
-        <env name="BCRYPT_ROUNDS" value="4"/>
-        <env name="BROADCAST_CONNECTION" value="null"/>
-        <env name="CACHE_STORE" value="array"/>
-        <env name="DB_CONNECTION" value="sqlite"/>
-        <env name="DB_DATABASE" value=":memory:"/>
-        <env name="DB_URL" value=""/>
-        <env name="MAIL_MAILER" value="array"/>
-        <env name="QUEUE_CONNECTION" value="sync"/>
-        <env name="SESSION_DRIVER" value="array"/>
-        <env name="PULSE_ENABLED" value="false"/>
-        <env name="TELESCOPE_ENABLED" value="false"/>
-        <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="APP_MAINTENANCE_DRIVER" value="file" force="false"/>
+        <env name="BCRYPT_ROUNDS" value="4" force="false"/>
+        <env name="BROADCAST_CONNECTION" value="null" force="false"/>
+        <env name="CACHE_STORE" value="array" force="false"/>
+        <env name="DB_CONNECTION" value="sqlite" force="false"/>
+        <env name="DB_DATABASE" value=":memory:" force="false"/>
+        <env name="DB_URL" value="" force="false"/>
+        <env name="MAIL_MAILER" value="array" force="false"/>
+        <env name="QUEUE_CONNECTION" value="sync" force="false"/>
+        <env name="SESSION_DRIVER" value="array" force="false"/>
+        <env name="PULSE_ENABLED" value="false" force="false"/>
+        <env name="TELESCOPE_ENABLED" value="false" force="false"/>
+        <env name="NIGHTWATCH_ENABLED" value="false" force="false"/>
     </php>
 </phpunit>

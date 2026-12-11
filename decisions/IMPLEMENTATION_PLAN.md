@@ -301,7 +301,7 @@ Deliverables: `.github/workflows/ci.yml` (push, pull_request, schedule nightly `
 Acceptance: `actionlint` (in Docker) passes; every Make target the workflows call was executed locally; limitations (no remote) documented.
 
 ### Stage 09 — Documentation
-Deliverables: `README.md` (EN) and `README.ru.md` (RU), synchronized, language switch links, every topic of MAIN_PROMPT section 13, Mermaid diagrams (architecture, deletion notification flow), working commands. Natural, concise prose (humanizer guidelines).
+Deliverables: `README.md` (EN) and `README.ru.md` (RU), synchronized, language switch links, every topic of MAIN_PROMPT section 13, Mermaid diagrams (architecture, deletion notification flow), working commands. **Writing process (owner requirement 2026-12-11): `README.ru.md` is written first with the `human-writing` skill (Russian-first natural writing); `README.md` is its English translation (same structure, anchors, tables, diagrams, commands), polished with the same skill's English rules. Stage 09f follows the same order: update Russian first, then re-translate the changed parts.**
 Acceptance: every command in the READMEs exists in Makefile/scripts; orchestrator cross-checks content against implementation.
 
 ### Final review

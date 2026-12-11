@@ -10,6 +10,8 @@ const baseURL = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 export default defineConfig({
     testDir: 'tests/e2e/specs',
     outputDir: 'test-results',
+    // The notification path (outbox relay every 10 s, RabbitMQ, mail) needs more than the default 30 s.
+    timeout: 60_000,
     fullyParallel: true,
     forbidOnly: !!process.env.CI,
     retries: process.env.CI ? 2 : 0,

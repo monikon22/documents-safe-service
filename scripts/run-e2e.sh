@@ -68,6 +68,17 @@ if [[ -z "$("${compose[@]}" ps --status running --services 2>/dev/null | grep -x
     die 3 "the staging stack is not running (make staging)"
 fi
 
+# `schedule:work` starts ticking at the next minute boundary of a fresh scheduler container, and
+# the outbox relay (every 10 s) is part of that. Right after a (re)start the first notification
+# could wait up to a minute; the first scheduled run (documents:cleanup, every minute) in the
+# log proves the ticking has begun. Polled with a deadline, not a fixed sleep.
+log "waiting for the scheduler to tick"
+deadline=$((SECONDS + 120))
+until scheduler_log="$("${compose[@]}" logs --no-color scheduler 2>/dev/null)" && grep -q "documents:cleanup" <<<"$scheduler_log"; do
+    [[ "$SECONDS" -lt "$deadline" ]] || die 3 "the scheduler did not run a task within 120 s"
+    sleep 2
+done
+
 if [[ "${E2E_SKIP_BUILD:-0}" != "1" ]]; then
     log "building the e2e image"
     "${compose[@]}" build e2e

@@ -51,5 +51,7 @@ class ConfigurationTest extends TestCase
         $this->assertSame('UTC', config('app.timezone'));
         $this->assertSame('predis', config('database.redis.client'));
         $this->assertSame('stderr', config('logging.default'));
+        $this->assertSame('frankenphp', config('octane.server'));
+        $this->assertSame(500, config('octane.max_requests'));
     }
 }

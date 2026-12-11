@@ -10,6 +10,14 @@ services:
   app:
     ports:
       - "127.0.0.1:${STAGING_HTTP_PORT:-8080}:8000"
+    # The E2E runner reaches the app by this name. A bare `app` host does not
+    # work in Chromium: `.app` is an HSTS-preloaded top-level domain, so the
+    # browser upgrades http://app:8000 to HTTPS and fails with
+    # ERR_SSL_PROTOCOL_ERROR.
+    networks:
+      default:
+        aliases:
+          - documents-app
     depends_on:
       init:
         condition: service_completed_successfully

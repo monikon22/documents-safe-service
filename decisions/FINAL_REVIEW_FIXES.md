@@ -40,3 +40,11 @@ A throwaway Playwright script (not committed) ran in the E2E runner image (`docu
 Result: `upload ok; bar width: 100% max-width: 640px`, `delete ok`, `PASS: no console errors or securitypolicyviolation events`.
 
 Finding for the E2E stage: `E2E_BASE_URL` is `http://app:8000` in `docker-compose.test.yml`, and Chromium fails on it with `net::ERR_SSL_PROTOCOL_ERROR` (most likely the HSTS preload of the `.app` top-level domain upgrades the bare host `app` to HTTPS). The check used the container IP instead (`http://172.28.0.8:8000`). The specs of the last stage need a base URL that is not called `app` (for example a network alias such as `web`).
+
+## E2E base URL fix
+
+`fix(e2e): reach the app through an alias outside the hsts preload list`. The `app` service gets the network alias `documents-app` in `docker-compose.staging.yml` (staging only, production is unaffected), and `E2E_BASE_URL` in `docker-compose.test.yml` is now `http://documents-app:8000`. The default in `playwright.config.ts` stays `http://localhost:8080` for runs outside the runner; its comment and `STAGE_06S_DECISIONS.md` name the new value.
+
+Laravel builds the `/build/...` URLs from the request host, so no `APP_URL` or `ASSET_URL` change was needed: the assets are fetched from `documents-app:8000` with status 200.
+
+Check (throwaway script, not committed) in the normal runner image `documents-safe-e2e:s10`, with `E2E_BASE_URL` from the compose file: Chromium upload and delete flow, plus one load of `/` and `/documents` in Firefox and WebKit. Result: no console errors, no `securitypolicyviolation` events, assets 200 from `documents-app:8000` in all three. `make ci` (s10 variables): exit 0, unit 88 passed, integration 131 tests OK, typecheck OK. `make staging-destroy` ran afterwards.

@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 // Environment (set by docker-compose.test.yml, see scripts/run-e2e.sh):
-//   E2E_BASE_URL     application under test (default http://localhost:8080)
+//   E2E_BASE_URL     application under test (default http://localhost:8080; in the runner
+//                    http://documents-app:8000, because a bare `app` host is HSTS-preloaded)
 //   E2E_MAILPIT_URL  Mailpit web UI / REST API (read by tests/e2e/support/mailpit.ts)
 //   E2E_WORKERS      worker count or a percentage such as 50% (default 50% of the CPUs)
 //   CI               set by GitHub Actions: two retries instead of none

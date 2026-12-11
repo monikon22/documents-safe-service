@@ -1,0 +1,92 @@
+name: GHCR retention
+
+# Cleans obsolete versions of ghcr.io/<owner>/<repository>-app.
+# Policy and rationale: decisions/STAGE_08A_DECISIONS.md; logic: scripts/ghcr-retention.mjs.
+#
+# Scheduled runs are DRY-RUN until the repository variable GHCR_RETENTION_DRY_RUN is set to "false".
+# Manual runs use the `dry_run` input (default: true).
+on:
+  schedule:
+    - cron: '17 3 * * 0' # Sundays 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only log what would be deleted'
+        type: boolean
+        default: true
+      keep_recent:
+        description: 'Tagged versions to keep as most recent (empty = repo variable GHCR_RETENTION_KEEP_RECENT or 10)'
+        type: string
+        default: ''
+      untagged_max_age_days:
+        description: 'Delete untagged/temporary versions older than N days (empty = repo variable GHCR_RETENTION_UNTAGGED_MAX_AGE_DAYS or 30)'
+        type: string
+        default: ''
+      protected_tags_regex:
+        description: 'Regex of tags that are never deleted (empty = repo variable GHCR_RETENTION_PROTECTED_TAGS_REGEX or built-in default)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+# Never cancel a cleanup that is already deleting versions: a half-finished run could leave
+# an index without its children. A second run waits for the first one instead.
+concurrency:
+  group: ghcr-retention
+  cancel-in-progress: false
+
+jobs:
+  retention:
+    name: Apply retention policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out retention script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false # nothing is installed here; avoid cache restore/save
+
+      - name: Resolve policy (inputs, then repository variables, then defaults)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_KEEP_RECENT: ${{ inputs.keep_recent }}
+          INPUT_UNTAGGED_MAX_AGE_DAYS: ${{ inputs.untagged_max_age_days }}
+          INPUT_PROTECTED_TAGS_REGEX: ${{ inputs.protected_tags_regex }}
+          VAR_DRY_RUN: ${{ vars.GHCR_RETENTION_DRY_RUN }}
+          VAR_KEEP_RECENT: ${{ vars.GHCR_RETENTION_KEEP_RECENT }}
+          VAR_UNTAGGED_MAX_AGE_DAYS: ${{ vars.GHCR_RETENTION_UNTAGGED_MAX_AGE_DAYS }}
+          VAR_PROTECTED_TAGS_REGEX: ${{ vars.GHCR_RETENTION_PROTECTED_TAGS_REGEX }}
+          VAR_TEMPORARY_TAGS_REGEX: ${{ vars.GHCR_RETENTION_TEMPORARY_TAGS_REGEX }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            dry_run="$INPUT_DRY_RUN"
+          elif [ "$VAR_DRY_RUN" = "false" ]; then
+            dry_run="false"
+          else
+            dry_run="true"
+          fi
+          {
+            echo "DRY_RUN=$dry_run"
+            echo "KEEP_RECENT=${INPUT_KEEP_RECENT:-$VAR_KEEP_RECENT}"
+            echo "UNTAGGED_MAX_AGE_DAYS=${INPUT_UNTAGGED_MAX_AGE_DAYS:-$VAR_UNTAGGED_MAX_AGE_DAYS}"
+            echo "PROTECTED_TAGS_REGEX=${INPUT_PROTECTED_TAGS_REGEX:-$VAR_PROTECTED_TAGS_REGEX}"
+            echo "TEMPORARY_TAGS_REGEX=$VAR_TEMPORARY_TAGS_REGEX"
+          } >> "$GITHUB_ENV"
+
+      - name: Run retention (package name is derived from the repository name + "-app")
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          # GITHUB_REPOSITORY (owner/repo) is provided by the runner; the script lower-cases it
+          # and uses "<repo>-app" as the package name, as the publish job does.
+        run: node scripts/ghcr-retention.mjs

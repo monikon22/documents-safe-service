@@ -74,6 +74,18 @@ services:
   scheduler:
     <<: *app-service
     command: ["php", "artisan", "schedule:work"]
+    # The image has no probe (HEALTHCHECK NONE), and `up --wait` of Compose 2.38
+    # (GitHub's ubuntu-24.04 runner) fails on such a container ("has no
+    # healthcheck configured"). So the service reports on its own: healthy while
+    # the schedule:work process exists. The bracket keeps the probe shell from
+    # matching itself. The restart policy brings the container back when the
+    # process exits; the probe only covers a process that went missing.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qaP '^php\\x00artisan\\x00schedule:wor[k]\\x00' /proc/[0-9]*/cmdline"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
     volumes:
       - documents-storage:/app/storage/app/private
     stop_grace_period: 20s
@@ -106,6 +118,15 @@ services:
         --tries=5 --timeout=60 --max-time=3600 --sleep=1 --prefetch-count=1
     volumes:
       - documents-storage:/app/storage/app/private
+    # Healthy while the consumer process exists (see scheduler). The pattern
+    # starts at the php binary: the wrapper shell running messaging:setup first
+    # has the same words in its command line and must not count.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qaP '^php\\x00artisan\\x00rabbitmq:consum[e]\\x00' /proc/[0-9]*/cmdline"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
     stop_grace_period: 70s
     depends_on:
       rabbitmq:

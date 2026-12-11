@@ -23,6 +23,13 @@ export TEST_IMAGE
 endif
 export STAGING_ENV_FILE PROD_ENV_FILE STAGING_PROJECT PROD_PROJECT
 
+# STAGING_NO_BUILD=1 starts the stack from an image that already exists under
+# ${APP_IMAGE}:${IMAGE_TAG} (CI loads the image it built once) and never
+# builds. `up --no-build` fails when the image is missing.
+STAGING_UP_FLAGS := $(if $(filter 1,$(STAGING_NO_BUILD)),--no-build)
+# E2E_SCOPE=full makes `make ci` run the whole E2E suite instead of the affected specs.
+E2E_SCOPE ?= affected
+
 STAGING = bash scripts/compose.sh staging
 PRODUCTION = bash scripts/compose.sh production
 # Optional service name for logs: make staging-logs SERVICE=queue-worker
@@ -40,17 +47,17 @@ staging-key: ## Create the staging APP_KEY (companion file, never overwritten)
 
 .PHONY: staging-build
 staging-build: staging-key ## Build the application image once (all services share it)
-	$(STAGING) build
+	@if [ '$(STAGING_NO_BUILD)' = 1 ]; then echo "staging-build: skipped (STAGING_NO_BUILD=1)"; else $(STAGING) build; fi
 
 .PHONY: staging
 staging: staging-build ## Build, initialise and start staging, wait until healthy
-	$(STAGING) up -d --wait --remove-orphans
+	$(STAGING) up -d --wait --remove-orphans $(STAGING_UP_FLAGS)
 	@echo
 	@bash scripts/staging-urls.sh '$(STAGING_ENV_FILE)'
 
 .PHONY: staging-deploy
 staging-deploy: staging-build ## Rebuild and recreate every staging container (data volumes stay)
-	$(STAGING) up -d --wait --remove-orphans --force-recreate
+	$(STAGING) up -d --wait --remove-orphans --force-recreate $(STAGING_UP_FLAGS)
 	@echo
 	@bash scripts/staging-urls.sh '$(STAGING_ENV_FILE)'
 
@@ -77,6 +84,14 @@ staging-migrate: staging-key ## Run database migrations in staging
 .PHONY: staging-seed
 staging-seed: staging-key ## Run the (idempotent) staging seeder
 	$(STAGING) run --rm -T init php artisan db:seed --class=StagingSeeder --force
+
+.PHONY: staging-verify
+staging-verify: ## Check migrations, seed rows and readiness of the running staging stack
+	bash scripts/verify-staging.sh
+
+.PHONY: staging-collect-logs
+staging-collect-logs: ## Write the staging logs to LOG_DIR (default staging-logs) with secrets redacted
+	bash scripts/collect-staging-logs.sh '$(or $(LOG_DIR),staging-logs)'
 
 ##@ Production
 
@@ -143,9 +158,17 @@ test-integration: ## Feature and integration tests against MySQL documents_test
 # The aggregates build the image first and tell the steps to reuse it
 # (target-specific variables reach the prerequisites; `build` ignores it).
 # Run them without -j: the image has to exist before the steps start.
+.PHONY: test-e2e
+test-e2e: staging ## Playwright, full suite on staging (E2E_PROJECTS=chromium,firefox,webkit,mobile-chromium)
+	bash scripts/run-e2e.sh full
+
+.PHONY: test-e2e-affected
+test-e2e-affected: staging ## Playwright, only the specs affected by the Git changes (E2E_BASE_REF, E2E_HEAD_REF)
+	bash scripts/run-e2e.sh affected
+
 .PHONY: test
 test: export SKIP_BUILD = 1
-test: test-image test-unit test-integration ## All automated tests available so far
+test: test-image test-unit test-integration test-e2e ## Everything: unit, integration and the full E2E suite
 
 .PHONY: lint
 lint: ## Code style check (pint --test)
@@ -155,6 +178,14 @@ lint: ## Code style check (pint --test)
 analyse: ## Static analysis (phpstan)
 	bash scripts/run-tests.sh analyse
 
+.PHONY: audit
+audit: ## Dependency audits: composer audit and npm audit (needs network, no bind mounts)
+	bash scripts/audit.sh
+
+# Local mirror of the push/pull_request pipeline (.github/workflows/ci.yml):
+# lint, analyse, unit, integration and the affected E2E specs, the same
+# selection a push gets. E2E_SCOPE=full runs the whole suite as the nightly
+# run does (nightly also covers firefox and webkit: E2E_PROJECTS=...).
 .PHONY: ci
 ci: export SKIP_BUILD = 1
-ci: test-image lint analyse test-unit test-integration ## Local CI: lint, analyse, unit, integration
+ci: test-image lint analyse test-unit test-integration $(if $(filter full,$(E2E_SCOPE)),test-e2e,test-e2e-affected) ## Local CI: lint, analyse, unit, integration, affected E2E (E2E_SCOPE=full for all)

@@ -30,6 +30,7 @@ coverage
 playwright-report
 test-results
 blob-report
+staging-logs
 
 # Not needed by any image stage.
 decisions

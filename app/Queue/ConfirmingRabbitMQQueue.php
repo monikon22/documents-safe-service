@@ -48,6 +48,8 @@ class ConfirmingRabbitMQQueue extends RabbitMQQueue
      * The main channel is the only one that publishes, so confirm mode is
      * enabled here, once per channel. Short-lived helper channels (passive
      * declares) come from createChannel() and stay in normal mode.
+     *
+     * @param  bool  $forceNew
      */
     public function getChannel($forceNew = false): AMQPChannel
     {
@@ -70,13 +72,19 @@ class ConfirmingRabbitMQQueue extends RabbitMQQueue
     }
 
     /**
+     * @param  AMQPMessage  $msg
+     * @param  string|null  $exchange
+     * @param  string  $destination
+     * @param  bool  $mandatory  ignored, always true here
+     * @param  bool  $immediate
+     * @param  int|null  $ticket
+     *
      * @throws PublishNotConfirmedException
      */
     protected function publishBasic($msg, $exchange = '', $destination = '', $mandatory = false, $immediate = false, $ticket = null): void
     {
         $channel = $this->getChannel();
-        $this->nacked = false;
-        $this->returned = null;
+        $this->forgetOutcome();
 
         try {
             $channel->basic_publish($msg, $exchange, $destination, true, false, $ticket);
@@ -91,13 +99,29 @@ class ConfirmingRabbitMQQueue extends RabbitMQQueue
             throw $e;
         }
 
-        if ($this->returned !== null) {
-            throw PublishNotConfirmedException::returned($destination, $this->returned['code'], $this->returned['text']);
+        [$nacked, $returned] = $this->outcome();
+
+        if ($returned !== null) {
+            throw PublishNotConfirmedException::returned($destination, $returned['code'], $returned['text']);
         }
 
-        if ($this->nacked) {
+        if ($nacked) {
             throw PublishNotConfirmedException::nacked($destination);
         }
+    }
+
+    private function forgetOutcome(): void
+    {
+        $this->nacked = false;
+        $this->returned = null;
+    }
+
+    /**
+     * @return array{bool, array{code: int, text: string}|null}
+     */
+    private function outcome(): array
+    {
+        return [$this->nacked, $this->returned];
     }
 
     /**

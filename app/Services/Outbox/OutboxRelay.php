@@ -95,7 +95,7 @@ class OutboxRelay
         $row->forceFill([
             'attempts' => $attempts,
             'next_attempt_at' => $retryAt,
-            'last_error' => Str::limit($e::class.': '.$e->getMessage(), 1000, '...'),
+            'last_error' => Str::limit($e::class.': '.$e->getMessage(), 997, '...'),
         ])->save();
 
         Log::error('outbox.publish_failed', [

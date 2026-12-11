@@ -10,14 +10,14 @@ Every implementation agent must read sections 1–4 before touching code; contra
 |---|---|---|---|---|
 | 01 | Laravel foundation & tooling | — | done | [STAGE_01](STAGE_01_DECISIONS.md) |
 | 02 | Runtime infrastructure (Docker, FrankenPHP/Caddy, staging, Makefile core) | 01 | done | [STAGE_02](STAGE_02_DECISIONS.md) |
-| 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | in progress | — |
-| 03b | Test performance: no bind mounts, layer order, build once, parallel tests (contract 3.12) | 03 | pending | — |
-| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03, 03b | pending | — |
-| 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | in progress (worktree) | — |
-| 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | in progress (worktree) | — |
+| 03 | Domain core: upload, listing, deletion, expiration, outbox | 02 | done | [STAGE_03](STAGE_03_DECISIONS.md) |
+| 03b | Test performance: no bind mounts, layer order, build once, parallel tests (contract 3.12) | 03 | in progress | — |
+| 04 | Messaging: outbox relay, RabbitMQ, consumer, mail | 03 (merge after 03b) | in progress (worktree) | — |
+| 05 | Frontend UI (Blade + Bootstrap + jQuery) | 02 + contracts 3.6/3.7 (merge after 03) | done (merged) | [STAGE_05](STAGE_05_DECISIONS.md) |
+| 06a | Affected E2E spec selection (script, map, self-tests) | contract 3.11 | done (merged) | [STAGE_06A](STAGE_06A_DECISIONS.md) |
 | 06 | Playwright E2E specs | 04, 05, 06a | pending | — |
 | 07 | Production deployment: Traefik, rollout, rollback, smoke test | 06 | pending | — |
-| 08a | GHCR retention workflow | — | in progress (worktree) | — |
+| 08a | GHCR retention workflow | — | done (merged) | [STAGE_08A](STAGE_08A_DECISIONS.md) |
 | 08 | GitHub Actions: CI, nightly, GHCR publish | 07, 08a | pending | — |
 | 09 | Documentation (README.md / README.ru.md) | 08 | pending | — |
 | — | Final review (`FINAL_REVIEW.md`) | all | pending | — |

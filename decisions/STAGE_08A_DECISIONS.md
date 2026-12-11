@@ -89,3 +89,7 @@ gh run view --log   # look for KEEP / REMOVE lines and the summary
 gh variable set GHCR_RETENTION_DRY_RUN --body false
 gh workflow run ghcr-retention.yml -f dry_run=false   # optional manual real run
 ```
+
+## Orchestrator review
+
+Reviewed `d283b86..257feb2`: least-privilege permissions, non-cancelling concurrency group, SHA-pinned actions, dry-run default for scheduled runs, reference-graph protection of child/attestation manifests, abort before deleting when a kept manifest cannot be resolved. Re-executed: `node --test scripts/tests/` → 19/19 pass; `rhysd/actionlint:1.7.12` → exit 0. Accepted judgment calls: tagged versions beyond the newest N are removed only when also older than the age cutoff (more conservative than required). Not executable against GHCR without a remote (documented). Merged in the first `chore(merge)` commit after `ea72610`.

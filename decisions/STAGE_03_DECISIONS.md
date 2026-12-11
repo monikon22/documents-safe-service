@@ -149,3 +149,15 @@ Timing note for contract 3.12 (not part of this stage): cold `make ci` with a re
 - Orphan files (a crash between file write and row insert) are not swept; the insert-failure path removes the file, a process kill in between would leave it.
 - Staging databases created before this stage need `make staging-destroy` (see the migration note above).
 - Pint's `php_unit_method_casing` rewrites `test*` method names in test classes, so helper methods in tests must not start with `test`.
+
+## Orchestrator review
+
+Reviewed `ba458cb..866e7fc`: `DocumentDeletionService` (conditional claim + outbox insert in one transaction with deadlock retries, file removal after commit, missing file = success, reconciliation via `purge()`), `DocumentCleanupService`, `DocxInspector` (no extraction; entry count, total uncompressed size, per-entry ratio > 100:1 above 1 MiB, unsafe names, encryption, macro parts and content types; bounded read of `[Content_Types].xml`), `DocumentController` (thin), routes, schedule (`withoutOverlapping(10)`, `onOneServer()`).
+
+Validation re-executed by the orchestrator on merged `main` (`215aacf`, Stages 03 + 05 + 06a + 08a): `make ci` → exit 0; Pint PASS (85 files), PHPStan no errors, Unit 61 passed (95 assertions), Feature+Integration 87 passed (459 assertions). Warm timings before Stage 03b: `make ci` 72 s, `make test-unit` 8 s.
+
+Findings:
+1. **Cleanup throughput** — `documents:cleanup` processes one bounded batch per minute; with more than `CLEANUP_BATCH_SIZE` expirations per minute the physical-cleanup backlog grows without bound. Correction: loop over bounded batches within a time budget shorter than the schedule interval (delegated with Stage 03b as a separate `fix(cleanup)` commit).
+2. Merge conflict in `routes/web.php` with Stage 05 resolved by the orchestrator in `215aacf` (skeleton welcome route removed; page block first, API block second).
+3. Process deviation: PHP edits were made with direct file tools rather than Serena (approved fallback; no functional impact).
+4. Accepted limitations: seeded documents are not recreated after expiry; existing staging volumes need `make staging-destroy` because skeleton migrations were deleted pre-release.

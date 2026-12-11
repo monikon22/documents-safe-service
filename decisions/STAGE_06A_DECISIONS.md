@@ -80,3 +80,7 @@ Examples with a fixture specs directory (`--base abc123`):
 - The `ONLY_CHANGED` mode needs a second Playwright invocation and `--pass-with-no-tests`; the wiring is Stage 06/08 work.
 - Selection looks at paths only. A change in a shared base class under a narrowly mapped directory is not detected by the narrow rule; keep shared code in paths that fall under `ALL` rules.
 - Until Stage 06 creates the specs, drift detection sends every real selection to `full`.
+
+## Orchestrator review
+
+Reviewed `395dd8f..8952a8d`; map rules checked (ignore list first, first-match rules, `ALL` for infrastructure, lockfiles, migrations, models, config, shared fixtures). Re-executed: `node --test scripts/tests/` in `node:26.15.0-alpine` with `TRACKED_FILES=<path to git ls-files output>` → 62/62 pass. Finding (carried to Stage 06): `scripts/ghcr-retention.mjs` (from Stage 08a) is unmapped and would trigger the full suite — add it to the ignore list. Merged in `ad78ae1`.

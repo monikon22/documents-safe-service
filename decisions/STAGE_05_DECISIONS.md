@@ -81,3 +81,7 @@ Notes: `artisan test` prints a PHPUnit warning `file_get_contents(): Failed to o
 - The old `ExampleTest` was removed; if Stage 03 touches it, drop it again (it needs a Vite build).
 - Dates use the browser locale and time zone (`Intl.DateTimeFormat`), so formatted text differs per environment; E2E should assert on the `title` ISO value or on patterns, not exact text.
 - The file size limit hint uses `Number::fileSize` (1024-based labels "KB/MB"), the client message uses the same convention.
+
+## Orchestrator review
+
+Reviewed `a6c5970..6d9f5f2`. No `.html()`/`innerHTML`/`eval`/`window.confirm`/`alert` in `resources/js`; user data rendered through `textContent`/`.text()`/`setAttribute`; CSRF header and `Accept: application/json` set centrally in `apiRequest()`; 413/419/422/429/5xx/network handled without assuming a JSON body. Commit `a6c5970` is mislabeled (contains only skeleton deletions) — history not rewritten. Merged into `main` in `215aacf` (routes conflict resolved by the orchestrator). Page tests run as part of `make ci` on merged `main`: pass. Real `xhr.upload` progress and the integration with the real API are verified by Stage 06 E2E.

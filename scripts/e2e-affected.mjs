@@ -276,10 +276,18 @@ function readFileList(source) {
     } catch (e) {
         throw new UsageError(`cannot read --files ${source}: ${e.message}`);
     }
+    // A line is a path, or `<git status letter><TAB><path>` as `git diff --name-status` prints it. Plain
+    // paths count as deleted when they are missing on disk; a status line says so itself, which matters
+    // when the selector runs where the working tree is absent (scripts/run-e2e.sh, runner image).
     return raw
         .split(/\r?\n/)
-        .map((l) => l.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
-        .filter(Boolean);
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => {
+            const m = /^([A-Z])\t(.+)$/.exec(l);
+            const clean = (v) => v.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+            return m ? { path: clean(m[2]), deleted: m[1] === 'D' } : { path: clean(l), deleted: null };
+        });
 }
 
 function render(result, format) {
@@ -329,7 +337,7 @@ export function run(argv, env = process.env, cwd = process.cwd()) {
         fallback = `event "${opts.event}" always runs the full suite (pass --event push to override)`;
     } else if (opts.files !== undefined) {
         log(`changed files read from ${opts.files === '-' ? 'stdin' : opts.files} (git is not consulted)`);
-        files = readFileList(opts.files).map((p) => ({ path: p, deleted: !specExists(p) }));
+        files = readFileList(opts.files).map((f) => ({ path: f.path, deleted: f.deleted ?? !specExists(f.path) }));
         baseSha = baseLabel ?? null;
     } else {
         const g = gitChanges(root, baseLabel, opts.head);

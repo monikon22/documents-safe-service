@@ -428,6 +428,25 @@ describe('output formats', () => {
         assert.equal(JSON.parse(r.out).mode, 'subset');
     });
 
+    it('--files accepts `git diff --name-status` lines and trusts their status instead of the disk', () => {
+        const dir = fixtureDir();
+        // none of these exists on disk: a plain path would count as deleted, a status line must not
+        const r = node(['--files', '-', '--format', 'json'], { cwd: dir, input: 'M\tresources/js/upload.js\nA\ttests/e2e/pages/upload-page.ts\n', env: {} });
+        assert.equal(r.code, 0, r.err);
+        assert.doesNotMatch(r.err, /\(deleted\)/);
+        // no base is known with --files only, so the only-changed request degrades to the full suite
+        assert.equal(JSON.parse(r.out).mode, 'full');
+        assert.match(r.err, /--only-changed needs a base ref/);
+    });
+
+    it('a D status line marks a helper as deleted even when the file exists', () => {
+        const dir = fixtureDir();
+        write(dir, 'tests/e2e/pages/upload-page.ts');
+        const r = node(['--files', '-', '--format', 'json', '--base', 'abc123'], { cwd: dir, input: 'D\ttests/e2e/pages/upload-page.ts\n' });
+        assert.equal(JSON.parse(r.out).mode, 'full');
+        assert.match(r.err, /a deleted helper may break importers/);
+    });
+
     it('logs base, head, every file with its rule, mode and specs on stderr', () => {
         const r = files(['resources/js/upload.js'], ['--base', 'abc123']);
         assert.match(r.err, /base: abc123/);
